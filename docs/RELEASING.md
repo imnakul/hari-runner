@@ -1,30 +1,26 @@
 # Publishing to npm
 
-For maintainers.
+For maintainers. Nothing here works without the maintainer's own npm login and two-factor code.
 
-## The first time
+## Set up once
 
-npm can only trust a package that exists, so publish the first version by hand. You need an [npm account](https://www.npmjs.com/signup) with two-factor authentication.
+Let GitHub hand new versions to npm. No npm token is saved anywhere, and nothing goes live until you approve it.
 
 ```bash
-git switch main
-git pull
-npm install
-npm run check
 npm login
-npm publish
+npx npm@latest trust github hari-runner --file publish.yml --repo imnakul/hari-runner --allow-stage-publish
 ```
 
-Then let GitHub publish every later version, so that no npm token is saved anywhere:
-
-```bash
-npx npm@latest trust github hari-runner --file publish.yml --repo imnakul/hari-runner --allow-publish
-```
+npm keeps one such rule for each package. To replace an older one, find its ID with `npx npm@latest trust list hari-runner`, then run `npx npm@latest trust revoke --id <id> hari-runner`.
 
 ## Every new version
 
-1. On an up-to-date `main`, run `npm version patch` for fixes or `npm version minor` for new features.
-2. Run `git push --follow-tags`.
-3. On GitHub, create a release from the new tag, such as `v0.2.0`. This starts [publish.yml](../.github/workflows/publish.yml), which runs all checks and publishes.
+1. On an up-to-date `main`, run `npm version patch` for fixes or `npm version minor` for new features. Then run `git push --follow-tags`.
+2. On GitHub, create a release from the new tag, such as `v0.2.0`. This starts [publish.yml](../.github/workflows/publish.yml), which runs all checks and sends the version to npm.
+3. Approve it with your two-factor code:
+   ```bash
+   npx npm@latest stage list hari-runner
+   npx npm@latest stage approve <id>
+   ```
 
 A published version can never be changed. If something is wrong, publish a new one.
