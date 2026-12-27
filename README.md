@@ -1,12 +1,23 @@
 # hari-runner
 
-Run AI jobs from any app, using the Claude, Codex, Antigravity, OpenCode or Command Code plan you already pay for. No API key needed.
+**Use the AI subscription you already pay for in any app you build. No API key, no extra API cost.**
+
+Works with Claude, Codex (ChatGPT), Antigravity, OpenCode and Command Code plans. You can also [add any other provider](#add-any-other-provider), such as OpenRouter or Ollama.
 
 hari-runner is a small program on your computer. Your app sends it a prompt, now or on a schedule. It runs the provider's own official tool, signed in as you, and hands back text or JSON. If you allow it, the AI can also work as a [full agent](#full-agent-mode) in a folder. If your computer was asleep, your plan hit its limit, or you were signed out, it waits and tries again.
 
 ```
 your app  →  hari-runner (your computer)  →  Claude Code / Codex / OpenCode / ...  →  your plan
 ```
+
+## Why use it
+
+- **One bill instead of two.** An API charges for every request, on top of your subscription. hari-runner uses the subscription itself.
+- **Get the full value of your plan.** For regular use, a plan usually includes much more AI than the same money buys through an API. Put the part you do not use to work.
+- **Plug it into your product.** Connect it over HTTP, with the TypeScript client, or by changing the base URL in an app made for OpenAI.
+- **Never pay by surprise.** In the default plan mode, API keys on your computer are ignored, and a job that would be billed to one is stopped.
+
+Your plan's normal limits and rules still apply. See [Good to know](#good-to-know). API services that you add yourself, such as OpenRouter with a paid model, charge as usual.
 
 ## Set up
 

@@ -14,7 +14,7 @@ import { VERSION } from "./version.js";
 const TEST_TIMEOUT_MS = 120_000;
 
 const HELP = `hari-runner ${VERSION}
-Run AI jobs on your own Claude, Codex, Antigravity, OpenCode or Command Code plan, or on any other AI service.
+Use the AI subscription you already pay for in any app you build. No API key, no extra API cost.
 
   hari-runner setup              Create the config and check your providers
   hari-runner login <provider>   Sign in with the provider's own login page, or save an API key
