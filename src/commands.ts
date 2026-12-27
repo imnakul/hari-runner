@@ -1,30 +1,38 @@
-import { spawn } from "cross-spawn";
+import path from "node:path";
 import { parseArgs } from "node:util";
-import { createClient, HariRunnerError, type HariRunnerClient } from "./client.js";
+import { spawn } from "cross-spawn";
+import { add, allow, askForKey, customEntry, disallow, remove } from "./settings-commands.js";
+import { createClient, HariRunnerError, type GenerateRequest, type GenerateResult, type HariRunnerClient } from "./client.js";
 import { initialise, loadConfig, runnerPaths } from "./config.js";
 import { errorMessage } from "./errors.js";
 import { createProviders } from "./providers/index.js";
 import type { Provider, ProviderCheck } from "./providers/types.js";
 import { startRunner } from "./runner.js";
+import { print, printError } from "./terminal.js";
 import { VERSION } from "./version.js";
 
 const TEST_TIMEOUT_MS = 120_000;
 
 const HELP = `hari-runner ${VERSION}
-Run AI writing jobs on your own Claude, Codex or Antigravity plan.
+Use the AI subscription you already pay for in any app you build. No API key, no extra API cost.
 
   hari-runner setup              Create the config and check your providers
-  hari-runner login <provider>   Sign in with the provider's own login page
+  hari-runner login <provider>   Sign in with the provider's own login page, or save an API key
   hari-runner doctor [--test]    Check everything. --test sends one short prompt to each provider
   hari-runner start              Start the runner. Keep it open while jobs should run
-  hari-runner ask "<prompt>"     Try a prompt. Options: --provider <id> --model <name>
+  hari-runner ask "<prompt>"     Try a prompt. Options: --provider <id> --model <name> --folder <folder>
   hari-runner token              Print the token your app needs
 
-Providers: claude, codex, antigravity
-Settings:  ${runnerPaths().config}`;
+More providers
+  hari-runner add                List the services and agents you can add
+  hari-runner add <name>         Add one. Options: --model <name> --url <address> --command "<program>" --no-key
+  hari-runner remove <name>      Remove it, or switch off a built-in one
 
-const print = (text: string): void => { process.stdout.write(`${text}\n`); };
-const printError = (text: string): void => { process.stderr.write(`${text}\n`); };
+Full agent mode (off until you allow a folder)
+  hari-runner allow [folder]     Let agents work in a folder, or list the allowed ones
+  hari-runner disallow <folder>  Take that back
+
+Settings: ${runnerPaths().config}`;
 
 /** Runs one command and returns the exit code. */
 export async function main(argv: string[]): Promise<number> {
@@ -38,6 +46,10 @@ export async function main(argv: string[]): Promise<number> {
         test: { type: "boolean" },
         provider: { type: "string", short: "p" },
         model: { type: "string", short: "m" },
+        folder: { type: "string" },
+        url: { type: "string" },
+        command: { type: "string" },
+        "no-key": { type: "boolean" },
       },
     });
     if (values.version) { print(VERSION); return 0; }
@@ -49,6 +61,10 @@ export async function main(argv: string[]): Promise<number> {
       case "login": return await login(argument);
       case "start": return await start();
       case "ask": return await ask(argument, values);
+      case "add": return await add(runnerPaths(), argument, values);
+      case "remove": return remove(runnerPaths(), argument);
+      case "allow": return allow(runnerPaths(), argument);
+      case "disallow": return disallow(runnerPaths(), argument);
       case "token": print(initialise(runnerPaths()).token); return 0;
       default: printError(`Unknown command "${command}".\n\n${HELP}`); return 2;
     }
@@ -75,12 +91,22 @@ async function setup(): Promise<number> {
   return doctor(false);
 }
 
+const PAYS: Record<ProviderCheck["auth"], string> = {
+  plan: "uses your plan",
+  "api-key": "uses an API key",
+  own: "uses its own sign-in",
+  none: "needs no key",
+};
+
+/** Installed and not known to be signed out. Some tools cannot tell, so only a test shows whether they work. */
+const mayWork = (check: ProviderCheck): boolean => check.installed && check.login !== "signed-out";
+
 function describe(check: ProviderCheck): string {
-  const ready = check.installed && check.login === "signed-in";
   const state = !check.installed ? "not installed" : check.login === "signed-in" ? "ready" : check.login === "signed-out" ? "not signed in" : "sign-in unknown";
+  const mark = !mayWork(check) ? "-- " : check.login === "signed-in" ? "OK " : "?  ";
   const version = check.version === undefined ? "" : ` ${check.version}`;
   return [
-    `${ready ? "OK " : "-- "} ${check.label}${version}: ${state} (${check.auth === "plan" ? "uses your plan" : "uses an API key"})`,
+    `${mark} ${check.label}${version}: ${state} (${PAYS[check.auth]})`,
     ...(check.help === undefined ? [] : [`     ${check.help}`]),
     ...check.warnings.map((warning) => `     Note: ${warning}`),
   ].join("\n");
@@ -91,7 +117,7 @@ async function doctor(test: boolean): Promise<number> {
   const providers = loadProviders();
   const checks = await Promise.all(providers.map(async (provider) => ({ provider, check: await provider.check() })));
   checks.forEach(({ check }) => { print(describe(check)); });
-  const ready = checks.filter(({ check }) => check.installed && check.login === "signed-in");
+  const ready = checks.filter(({ check }) => mayWork(check));
   if (ready.length === 0) {
     print("\nNo provider is ready yet. Follow one of the steps above, then run `hari-runner doctor`.");
     return 1;
@@ -105,7 +131,7 @@ async function doctor(test: boolean): Promise<number> {
     ready.map(async ({ provider }) => {
       const started = Date.now();
       try {
-        const { text } = await provider.generate({ prompt: "Reply with the single word: ready" }, AbortSignal.timeout(TEST_TIMEOUT_MS));
+        const { text } = await provider.generate({ prompt: "Reply with the single word: ready" }, AbortSignal.timeout(TEST_TIMEOUT_MS), () => undefined);
         print(`OK  ${provider.label} answered "${text.slice(0, 60)}" in ${((Date.now() - started) / 1000).toFixed(1)}s`);
         return true;
       } catch (error) {
@@ -118,11 +144,18 @@ async function doctor(test: boolean): Promise<number> {
 }
 
 async function login(id: string | undefined): Promise<number> {
+  const paths = runnerPaths();
   const providers = loadProviders();
   const provider = providers.find((candidate) => candidate.id === id);
   if (provider === undefined) {
     printError(`Say which provider: ${providers.map((candidate) => candidate.id).join(", ")}`);
     return 2;
+  }
+  const entry = customEntry(initialise(paths).config, provider.id);
+  if (entry?.type === "openai") {
+    if (!entry.needsKey) { print(`${provider.label} needs no key.`); return 0; }
+    const saved = await askForKey(paths, provider.id, provider.label);
+    return saved === 0 ? resumeJobs(provider.id) : saved;
   }
   const command = provider.loginCommand();
   if (command === undefined) {
@@ -135,13 +168,16 @@ async function login(id: string | undefined): Promise<number> {
     child.on("error", reject);
     child.on("close", (code) => { resolve(code ?? 1); });
   });
-  if (exitCode !== 0) return exitCode;
+  return exitCode === 0 ? resumeJobs(provider.id) : exitCode;
+}
+
+async function resumeJobs(provider: string): Promise<number> {
   try {
-    await connect().resumeProvider(provider.id);
+    await connect().resumeProvider(provider);
     print("Waiting jobs for this provider will now continue.");
   } catch (error) {
-    // The usual case during setup: the runner has not been started yet.
-    if (!(error instanceof HariRunnerError && error.code === "unreachable")) throw error;
+    // The usual cases during setup: the runner is not started yet, or was started before the provider was added.
+    if (!(error instanceof HariRunnerError && (error.code === "unreachable" || error.code === "not_found"))) throw error;
   }
   return 0;
 }
@@ -158,17 +194,43 @@ async function start(): Promise<number> {
   return 0;
 }
 
-async function ask(prompt: string | undefined, options: { provider?: string | undefined; model?: string | undefined }): Promise<number> {
+type AskOptions = { provider?: string | undefined; model?: string | undefined; folder?: string | undefined };
+
+async function ask(prompt: string | undefined, options: AskOptions): Promise<number> {
   if (prompt === undefined) {
     printError('Add a prompt: hari-runner ask "Write a caption about chai"');
     return 2;
   }
-  const { text, warnings } = await connect().generate({
+  const request: GenerateRequest = {
     prompt,
     ...(options.provider === undefined ? {} : { provider: options.provider }),
     ...(options.model === undefined ? {} : { model: options.model }),
-  });
-  print(text);
-  warnings.forEach((warning) => { printError(`Note: ${warning}`); });
+  };
+  const client = connect();
+  const result =
+    options.folder === undefined ? await client.generate(request) : await askAgent(client, { ...request, agentFolder: path.resolve(options.folder) });
+  print(result.text);
+  result.steps?.forEach((step) => { printError(`Did: ${step}`); });
+  result.warnings.forEach((warning) => { printError(`Note: ${warning}`); });
   return 0;
+}
+
+/** Agent work can take longer than a connection may stay open, so it runs as a job. Ctrl+C cancels it. */
+async function askAgent(client: HariRunnerClient, request: GenerateRequest): Promise<GenerateResult> {
+  const { id } = await client.createJob(request);
+  printError(`The agent is working (job ${id}). Press Ctrl+C to cancel it.`);
+  const interrupt = new AbortController();
+  const onInterrupt = (): void => { interrupt.abort(); };
+  process.once("SIGINT", onInterrupt);
+  try {
+    const { result, error, status } = await client.waitForJob(id, interrupt.signal);
+    if (result) return result;
+    throw new Error([error?.message ?? `The job is ${status}.`, ...(error?.steps ?? []).map((step) => `Did: ${step}`)].join("\n"));
+  } catch (error) {
+    if (!interrupt.signal.aborted) throw error;
+    await client.cancelJob(id);
+    throw new Error("Cancelled. The agent may already have changed things.", { cause: error });
+  } finally {
+    process.off("SIGINT", onInterrupt);
+  }
 }

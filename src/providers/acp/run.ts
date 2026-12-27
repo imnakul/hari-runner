@@ -5,7 +5,8 @@ import { createAcpRuntime, createRuntimeStore } from "acpx/runtime";
 import { RunnerError } from "../../errors.js";
 import { createWorkFolder } from "../process.js";
 import { composePrompt } from "../prompt.js";
-import type { ProviderOutput, ProviderRequest } from "../types.js";
+import { describeStep } from "../steps.js";
+import type { ProviderOutput, ProviderRequest, StepListener } from "../types.js";
 import { errorInsideAnswer, toProviderError } from "./failures.js";
 
 export type AcpLaunch = {
@@ -40,23 +41,30 @@ class AnswerCollector {
 /**
  * Run one prompt through an ACP agent, using acpx for the protocol and process handling.
  *
- * Every request gets a new process and an empty folder. All permission requests are
+ * Every request gets a new process. A text job runs in an empty folder: all permission requests are
  * denied, and if the agent starts any tool, the run is stopped and its output thrown away.
+ * A full agent job runs in its own folder, with all permission requests allowed.
  */
-export async function runAcpPrompt(launch: AcpLaunch, request: ProviderRequest, signal: AbortSignal): Promise<ProviderOutput> {
+export async function runAcpPrompt(
+  launch: AcpLaunch,
+  request: ProviderRequest,
+  signal: AbortSignal,
+  onStep: StepListener,
+): Promise<ProviderOutput> {
   signal.throwIfAborted();
   const { provider } = launch;
   const folder = createWorkFolder();
-  const cwd = path.join(folder.dir, "work");
+  const isAgent = request.agentFolder !== undefined;
+  const cwd = request.agentFolder ?? path.join(folder.dir, "work");
   const runtime = createAcpRuntime({
     cwd,
     sessionStore: createRuntimeStore({ stateDir: path.join(folder.dir, "state") }),
     agentRegistry: { resolve: () => [...launch.argv], list: () => [provider] },
     agentProcessEnvBlock: launch.blockedVariables,
-    permissionMode: "deny-all",
+    permissionMode: isAgent ? "approve-all" : "deny-all",
     nonInteractivePermissions: "deny",
-    fs: false,
-    terminal: false,
+    fs: isAgent,
+    terminal: isAgent,
   });
 
   let onAbort = (): void => undefined;
@@ -69,7 +77,7 @@ export async function runAcpPrompt(launch: AcpLaunch, request: ProviderRequest, 
   });
 
   const run = async (): Promise<ProviderOutput> => {
-    await mkdir(cwd);
+    if (!isAgent) await mkdir(cwd);
     const handle = await runtime.ensureSession({
       sessionKey: provider,
       agent: provider,
@@ -79,8 +87,13 @@ export async function runAcpPrompt(launch: AcpLaunch, request: ProviderRequest, 
     });
     const turn = runtime.startTurn({ handle, text: composePrompt(request), mode: "prompt", requestId: randomUUID() });
     const collected = new AnswerCollector();
+    const seenTools = new Set<string>();
     for await (const event of turn.events) {
-      if (event.type === "tool_call") {
+      if (event.type === "tool_call" && isAgent) {
+        // Agents report a tool several times while it runs. Only the first counts.
+        if (event.toolCallId === undefined || !seenTools.has(event.toolCallId)) onStep(describeStep(event.title ?? event.kind ?? "tool"));
+        if (event.toolCallId !== undefined) seenTools.add(event.toolCallId);
+      } else if (event.type === "tool_call") {
         throw new RunnerError("tool_blocked", `The AI tried to use a tool${event.title ? ` (${event.title})` : ""}. Only text is allowed, so the job was stopped.`, { provider });
       }
       if (event.type === "text_delta" && event.stream !== "thought") collected.add(event.text, event.messageId);

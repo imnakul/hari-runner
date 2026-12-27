@@ -1,12 +1,23 @@
 # hari-runner
 
-Run AI writing jobs from any app, using the Claude, Codex or Antigravity plan you already pay for. No API key needed.
+**Use the AI subscription you already pay for in any app you build. No API key, no extra API cost.**
 
-hari-runner is a small program on your computer. Your app sends it a prompt, now or on a schedule. It runs the provider's own official tool, signed in as you, and hands back text or JSON. If your computer was asleep, your plan hit its limit, or you were signed out, it waits and tries again.
+Works with Claude, Codex (ChatGPT), Antigravity, OpenCode and Command Code plans. You can also [add any other provider](#add-any-other-provider), such as OpenRouter or Ollama.
+
+hari-runner is a small program on your computer. Your app sends it a prompt, now or on a schedule. It runs the provider's own official tool, signed in as you, and hands back text or JSON. If you allow it, the AI can also work as a [full agent](#full-agent-mode) in a folder. If your computer was asleep, your plan hit its limit, or you were signed out, it waits and tries again.
 
 ```
-your app  →  hari-runner (your computer)  →  Claude Code / Codex / Antigravity  →  your plan
+your app  →  hari-runner (your computer)  →  Claude Code / Codex / OpenCode / ...  →  your plan
 ```
+
+## Why use it
+
+- **One bill instead of two.** An API charges for every request, on top of your subscription. hari-runner uses the subscription itself.
+- **Get the full value of your plan.** For regular use, a plan usually includes much more AI than the same money buys through an API. Put the part you do not use to work.
+- **Plug it into your product.** Connect it over HTTP, with the TypeScript client, or by changing the base URL in an app made for OpenAI.
+- **Never pay by surprise.** In the default plan mode, API keys on your computer are ignored, and a job that would be billed to one is stopped.
+
+Your plan's normal limits and rules still apply. See [Good to know](#good-to-know). API services that you add yourself, such as OpenRouter with a paid model, charge as usual.
 
 ## Set up
 
@@ -29,6 +40,9 @@ Then sign in to the providers you want:
 | Claude | [Claude Code](https://claude.com/product/claude-code) | `hari-runner login claude` |
 | Codex | Comes with `npm install` (about 420 MB) | `hari-runner login codex` |
 | Antigravity | [Antigravity CLI](https://antigravity.google) 1.6 or newer | `hari-runner login antigravity` |
+| OpenCode | `npm install -g opencode-ai` | `hari-runner login opencode` |
+| Command Code | `npm install -g command-code` | `hari-runner login command-code` |
+| OpenRouter, Ollama and others | [Add any other provider](#add-any-other-provider) | |
 
 Not using Codex? `npm install --omit=optional` skips its download.
 
@@ -63,9 +77,54 @@ Set up hari-runner on this computer for me. It lets my apps use my own AI plan w
 If I ask you to connect it to my app, use the "Connect an app" part of the same file.
 ```
 
+## Add any other provider
+
+```bash
+hari-runner add              # lists everything it knows
+hari-runner add openrouter   # asks for your key, then uses OpenRouter's free models
+hari-runner add ollama --model <a model you downloaded>
+```
+
+It knows these by name:
+
+- **Services with an API key:** OpenRouter, Groq, Gemini API, DeepSeek, Mistral, OpenAI API. These can cost money, unless you pick a free model.
+- **Models on your own computer:** Ollama, LM Studio. No key needed.
+- **Other coding agents with their own sign-in:** Gemini CLI, Cursor, Copilot, Qwen Code, Kimi and more.
+
+Anything else works too, if it has an OpenAI-style API or speaks [ACP](https://agentclientprotocol.com):
+
+```bash
+hari-runner add my-service --url https://api.example.com/v1 --model some-model
+hari-runner add my-agent --command "my-agent acp"
+```
+
+Restart hari-runner after adding one. Then use its name as `provider`, or make it the `defaultProvider` in the settings. `hari-runner remove <name>` takes it out again.
+
 ## Use it from your app
 
 Every request needs your token. `hari-runner token` prints it. Keep it on your computer: put it in a `.env` file, never in web page code or git.
+
+### Apps made for OpenAI
+
+Many apps and libraries let you change the OpenAI address. Fill in:
+
+| Setting | Value |
+| --- | --- |
+| Base URL | `http://127.0.0.1:4777/v1` |
+| API key | the output of `hari-runner token` |
+| Model | `claude`, `codex`, `opencode`, ... or with an exact model: `claude/sonnet` |
+
+```ts
+import OpenAI from "openai";
+
+const ai = new OpenAI({ baseURL: "http://127.0.0.1:4777/v1", apiKey: process.env.HARI_RUNNER_TOKEN });
+const chat = await ai.chat.completions.create({
+  model: "claude",
+  messages: [{ role: "user", content: "Write a caption about masala chai" }],
+});
+```
+
+Chats, streaming and JSON output work. Images and your app's own tools (function calling) do not. [Details](docs/API.md#openai-style-api)
 
 ### Any language (HTTP)
 
@@ -120,6 +179,35 @@ await ai.createSchedule({
 
 All endpoints, fields and error codes are in [docs/API.md](docs/API.md).
 
+## Full agent mode
+
+Normally the AI can only write text. In full agent mode it can also read and change files, run commands and use the web, like it does in your terminal. This is off until you allow a folder:
+
+```bash
+hari-runner allow ~/projects/my-site
+hari-runner ask "Fix the failing test" --folder ~/projects/my-site
+```
+
+From your app, add `agentFolder` to any request, job or schedule:
+
+```ts
+const { id } = await ai.createJob({ prompt: "Update the changelog", agentFolder: "/home/me/projects/my-site" });
+const { status, result } = await ai.waitForJob(id);
+console.log(result?.steps); // what the agent did, such as "Bash: npm test"
+```
+
+**Please read this first:**
+
+- The agent never asks for permission. It can do everything your own user account can do.
+- The folder is where it starts, not a wall around it. It can reach your other files and your other programs' sign-ins.
+- Any app that has your hari-runner token can start an agent in an allowed folder.
+- Never give an agent text from strangers, such as emails, comments or web pages. Hidden instructions in it could take over the agent.
+- Use git, so that you can see and undo what it changed.
+
+If an agent stops part-way, hari-runner never starts it again by itself, because doing the work twice could do harm. The job fails with `agent_stopped` and lists what was done, and you decide.
+
+It works with Claude, Codex, Antigravity, OpenCode, Command Code and added coding agents. API services such as OpenRouter can only write text here. To use OpenRouter with an agent, connect it inside OpenCode.
+
 ## What happens when something goes wrong
 
 | Situation | What hari-runner does |
@@ -132,7 +220,8 @@ All endpoints, fields and error codes are in [docs/API.md](docs/API.md).
 | The provider had a temporary error | Tries up to 3 times, then the fallback if you allowed one. |
 | The JSON does not match your schema | Asks again. You never get JSON that does not match. |
 | The AI declined the request | The job fails. It is not sent to another provider. |
-| The runner crashed or was closed | Unfinished jobs continue at the next start. |
+| The runner crashed or was closed | Unfinished text jobs continue at the next start. |
+| An agent stopped part-way | The job fails with `agent_stopped` and shows what was done. It is never repeated by itself. |
 | Your app sent the same job twice | Runs it once, if you gave it an `idempotencyKey`. |
 
 `usefulForMinutes` decides what "still useful" means. The default is 24 hours.
@@ -150,31 +239,38 @@ All endpoints, fields and error codes are in [docs/API.md](docs/API.md).
 | `fallback` | `[]` | Providers it may switch to when a request lists none |
 | `allowedOrigins` | `[]` | Web pages that may call it, such as `["http://localhost:3000"]` |
 | `maxConcurrent` | `2` | Jobs at once. Each provider runs one at a time |
+| `agentFolders` | `[]` | Where a full agent may work. `hari-runner allow` adds to it |
 | `keepJobsForDays` | `30` | When finished jobs are deleted |
 | `providers.<id>.enabled` | `true` | Turn a provider off |
 | `providers.<id>.model` | not set | Its default model |
 | `providers.<id>.path` | not set | Full path to its program, if it is not found |
-| `providers.<id>.auth` | `"plan"` | `"api-key"` uses a paid key from `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY` |
+| `providers.<id>.auth` | `"plan"` | `"api-key"` uses a paid key from `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or `COMMAND_CODE_API_KEY`. For OpenCode, it lets through every key you have set |
 
 ## Is it safe?
 
 - It listens only on your own computer, and every request needs your token.
-- It never reads, stores or sends your login. Each provider's own tool handles that.
-- Jobs can only write text. The AI cannot open your files, run commands or browse the web. If it tries to use any tool, the job is stopped.
-- Your settings, token, prompts and answers stay in `~/.hari-runner`, readable only by your user account on macOS and Linux.
+- It never reads, stores or sends your plan logins. Each provider's own tool handles that.
+- An API key that you add with `hari-runner login` is saved in `~/.hari-runner/keys.json` and sent only to that service. To keep it out of that file, set it as an environment variable instead, such as `OPENROUTER_API_KEY`.
+- Unless you use [full agent mode](#full-agent-mode), jobs can only write text. The AI cannot open your files, run commands or browse the web. If it tries to use any tool, the job is stopped.
+- Your settings, token, keys, prompts and answers stay in `~/.hari-runner`, readable only by your user account on macOS and Linux.
 
 The tool lock differs a little by provider:
 
 - **Claude:** every tool is switched off, and the job stops if any appears.
 - **Codex:** shell, web and image tools are off. Newer models still see a file-edit tool, but Codex's read-only sandbox blocks it. Our tests check this with the real Codex.
-- **Antigravity:** it has no switch to turn tools off. hari-runner denies every permission request, uses its sandbox, and stops the job at the first tool call it reports. For prompts that contain text from strangers, prefer Claude or Codex.
+- **Antigravity:** it has no switch to turn tools off. hari-runner denies every permission request, uses its sandbox, and stops the job at the first tool call it reports. For prompts that contain text from strangers, prefer Claude, Codex or OpenCode.
+- **OpenCode:** the AI is offered no tools at all, whatever your own OpenCode settings say.
+- **Command Code:** every tool is denied through its own rules, and the job stops at the first tool call it reports.
+- **Added services:** they only ever get text, and have no tools here.
+- **Added coding agents:** same as Antigravity, but without a sandbox. Do not give them text from strangers. They also see the API keys set on your computer, so check in their own settings which account they use.
 
 ## Good to know
 
 - **It must be running.** Jobs run only while `hari-runner start` is open. It does not start with your computer yet.
 - **It is for your own plan.** Plans are meant for normal personal use, so each provider runs one job at a time and schedules run at most every 5 minutes. Never share one login between people.
-- **Check the rules before you launch a product on it.** Each customer would run it on their own computer with their own plan. You may not collect their logins or run it for them on your server. Read the current terms of [Anthropic](https://code.claude.com/docs/en/legal-and-compliance), OpenAI and Google first. They change.
-- **Antigravity may keep prompts in its own history.** Claude and Codex are asked not to.
+- **Check the rules before you launch a product on it.** Each customer would run it on their own computer with their own plan. You may not collect their logins or run it for them on your server. Read the current terms of [Anthropic](https://code.claude.com/docs/en/legal-and-compliance), OpenAI, Google or whichever provider you use first. They change.
+- **Your prompts go to the provider you choose.** OpenCode and OpenRouter have free models whose makers may learn from what you send. Use a paid or local model for anything private.
+- **Some tools keep a history.** Antigravity and added agents may keep prompts. Claude, Codex and Command Code are asked not to. For OpenCode, text jobs are deleted from its history afterwards, and agent jobs stay.
 
 ## Problems
 
@@ -183,6 +279,8 @@ The tool lock differs a little by provider:
 | `hari-runner is not running` | Run `hari-runner start` and keep it open |
 | `not installed`, but you have it | Put its full path in `providers.<id>.path` |
 | `not signed in` | `hari-runner login <provider>` |
+| `Unknown or switched-off provider` | Run `hari-runner add <name>`, then restart hari-runner |
+| `Agents may not work in ... yet` | Run `hari-runner allow <folder>`, then restart hari-runner |
 | `Port 4777 is already in use` | Change `port` in the settings |
 | `Another hari-runner is already using this folder` | It is already running in another window |
 | `403 forbidden` from a web page | Add the page's address to `allowedOrigins` |
@@ -193,8 +291,8 @@ The tool lock differs a little by provider:
 npm run check   # types, lint and tests
 ```
 
-The tests need no account and use none of your plan. To add a provider, implement `Provider` in [src/providers/types.ts](src/providers/types.ts).
+The tests need no account and use none of your plan. To build in another provider, implement `Provider` in [src/providers/types.ts](src/providers/types.ts).
 
 ## Licence
 
-MIT. The Claude part is based on [MonoCode](https://github.com/hardbeat920/monocode). See [LICENSE](LICENSE) and [NOTICE](NOTICE). hari-runner is not made or endorsed by Anthropic, OpenAI or Google.
+MIT. The Claude part is based on [MonoCode](https://github.com/hardbeat920/monocode). See [LICENSE](LICENSE) and [NOTICE](NOTICE). hari-runner is not made or endorsed by any of the providers.

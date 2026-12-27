@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { RunnerError } from "../../errors.js";
 import { classifyMessage } from "../classify.js";
-import type { ProviderOutput } from "../types.js";
+import type { OutputReader } from "../process.js";
+import { describeStep } from "../steps.js";
+import type { ProviderOutput, StepListener } from "../types.js";
 
 const PROVIDER = "claude";
 
@@ -14,7 +16,16 @@ const initSchema = z.object({
   apiKeySource: z.string().optional(),
 });
 
-const assistantSchema = z.object({ type: z.literal("assistant"), error: z.string() });
+/** How Claude Code hands over data that matches a schema. It touches nothing, so it is neither blocked nor a step. */
+const SCHEMA_TOOL = "StructuredOutput";
+
+const assistantSchema = z.object({
+  type: z.literal("assistant"),
+  error: z.string().optional(),
+  message: z
+    .object({ content: z.array(z.object({ type: z.string(), name: z.string().optional(), input: z.unknown().optional() })) })
+    .optional(),
+});
 
 const rateLimitSchema = z.object({
   type: z.literal("rate_limit_event"),
@@ -54,15 +65,18 @@ function parseEvent(line: string): z.infer<typeof eventSchema> | undefined {
  * Claude Code reports a failed request as `subtype: "success"` with `is_error: true`,
  * so `is_error` decides, never `subtype`.
  */
-export class ClaudeOutputReader {
+export class ClaudeOutputReader implements OutputReader {
   private readonly auth: "plan" | "api-key";
+  private readonly onStep: StepListener | undefined;
   private model: string | undefined;
   private errorCode: string | undefined;
   private rateLimit: z.infer<typeof rateLimitSchema>["rate_limit_info"] | undefined;
   private result: z.infer<typeof resultSchema> | undefined;
 
-  constructor(auth: "plan" | "api-key") {
+  /** Pass `onStep` for a full agent job. Without it, any tool stops the run. */
+  constructor(auth: "plan" | "api-key", onStep?: StepListener) {
     this.auth = auth;
+    this.onStep = onStep;
   }
 
   /** Returns an error when the run must be stopped immediately. */
@@ -75,6 +89,9 @@ export class ClaudeOutputReader {
         return this.checkStart(event);
       case "assistant":
         this.errorCode = event.error;
+        for (const part of event.message?.content ?? []) {
+          if (part.type === "tool_use" && part.name !== undefined && part.name !== SCHEMA_TOOL) this.onStep?.(describeStep(part.name, part.input));
+        }
         return undefined;
       case "rate_limit_event":
         this.rateLimit = event.rate_limit_info;
@@ -115,8 +132,8 @@ export class ClaudeOutputReader {
 
   /** Fail closed: a future version that ignores our flags must not run with tools or on another bill. */
   private checkStart(event: z.infer<typeof initSchema>): RunnerError | undefined {
-    const tools = event.tools.filter((tool) => tool !== "StructuredOutput");
-    if (tools.length > 0 || event.mcp_servers.length > 0) {
+    const tools = event.tools.filter((tool) => tool !== SCHEMA_TOOL);
+    if (this.onStep === undefined && (tools.length > 0 || event.mcp_servers.length > 0)) {
       return new RunnerError("tool_blocked", "Claude Code started with tools switched on, so the job was stopped.", { provider: PROVIDER });
     }
     const source = event.apiKeySource;

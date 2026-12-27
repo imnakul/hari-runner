@@ -1,25 +1,46 @@
 import { z } from "zod";
 import { RunnerError } from "../../errors.js";
 import { classifyMessage } from "../classify.js";
-import type { ProviderOutput } from "../types.js";
+import type { OutputReader } from "../process.js";
+import { describeStep } from "../steps.js";
+import type { ProviderOutput, StepListener } from "../types.js";
 
 const PROVIDER = "codex";
 const MINUTE = 60_000;
 
+const itemSchema = z.object({
+  id: z.string().optional(),
+  type: z.string(),
+  text: z.string().optional(),
+  tool: z.string().optional(),
+  command: z.string().optional(),
+  query: z.string().optional(),
+  changes: z.array(z.object({ path: z.string() })).optional(),
+});
+
 const eventSchema = z.object({
   type: z.string(),
-  item: z.object({ type: z.string(), text: z.string().optional(), tool: z.string().optional() }).optional(),
+  item: itemSchema.optional(),
   error: z.object({ message: z.string() }).optional(),
 });
 
 /** Everything Codex may do in a text-only job. Any other item, including ones added later, stops it. */
 const HARMLESS_ITEMS = new Set(["agent_message", "reasoning", "error"]);
+/** Its own to-do list. Not worth reporting as something the agent did. */
+const PLAN_ITEM = "todo_list";
 
 /** Reads the line-by-line output of `codex exec --json` for a single answer. */
-export class CodexOutputReader {
+export class CodexOutputReader implements OutputReader {
+  private readonly onStep: StepListener | undefined;
+  private readonly seen = new Set<string>();
   private answer: string | undefined;
   private failure: string | undefined;
   private completed = false;
+
+  /** Pass `onStep` for a full agent job. Without it, any tool stops the run. */
+  constructor(onStep?: StepListener) {
+    this.onStep = onStep;
+  }
 
   /** Returns an error when the run must be stopped immediately. */
   read(line: string): RunnerError | undefined {
@@ -32,6 +53,10 @@ export class CodexOutputReader {
     const event = eventSchema.safeParse(data).data;
     if (event === undefined) return undefined;
     if (event.item && !HARMLESS_ITEMS.has(event.item.type)) {
+      if (this.onStep !== undefined) {
+        this.report(event.item);
+        return undefined;
+      }
       return new RunnerError("tool_blocked", `The AI tried to use a tool (${event.item.tool ?? event.item.type}). Only text is allowed, so the job was stopped.`, {
         provider: PROVIDER,
       });
@@ -41,6 +66,14 @@ export class CodexOutputReader {
     if (event.type === "turn.completed") this.completed = true;
     if (event.type === "turn.failed") this.failure = event.error?.message;
     return undefined;
+  }
+
+  /** Codex reports each action when it starts and again when it ends. Only the first counts. */
+  private report(item: z.infer<typeof itemSchema>): void {
+    if (item.type === PLAN_ITEM || (item.id !== undefined && this.seen.has(item.id))) return;
+    if (item.id !== undefined) this.seen.add(item.id);
+    const { command, query, changes } = item;
+    this.onStep?.(describeStep(item.tool ?? item.type, { command, query, path: changes?.map((change) => change.path).join(", ") }));
   }
 
   finish(exitCode: number | null, stderr: string): ProviderOutput {

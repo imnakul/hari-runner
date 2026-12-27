@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { RunnerError } from "../src/errors.js";
 import { runAcpPrompt } from "../src/providers/acp/run.js";
 import type { ProviderOutput } from "../src/providers/types.js";
-import { setEnv } from "./helpers.js";
+import { noSteps, setEnv, tempFolder } from "./helpers.js";
 
 const FIXTURE = path.join(import.meta.dirname, "fixtures", "fake-agent.mjs");
 
@@ -13,6 +13,7 @@ function run(mode: string, signal = new AbortController().signal): Promise<Provi
     { provider: "fake", argv: [process.execPath, FIXTURE], blockedVariables: ["OPENAI_API_KEY"] },
     { prompt: "Write about chai", system: "Be brief" },
     signal,
+    noSteps,
   );
 }
 
@@ -23,6 +24,19 @@ describe("running an ACP agent", () => {
     expect(text).toMatch(/^key=none /);
     expect(text).toContain("Instructions:\nBe brief");
     expect(text).toContain("Request:\nWrite about chai");
+  });
+
+  it("lets an agent job use tools, and reports each one once", async () => {
+    setEnv({ FAKE_MODE: "tool" });
+    const steps: string[] = [];
+    const output = await runAcpPrompt(
+      { provider: "fake", argv: [process.execPath, FIXTURE], blockedVariables: [] },
+      { prompt: "Clean up", agentFolder: tempFolder() },
+      new AbortController().signal,
+      (step) => steps.push(step),
+    );
+    expect(output.text).toBe("done");
+    expect(steps).toEqual(["rm -rf /"]);
   });
 
   it("returns only the last message, without the thinking", async () => {

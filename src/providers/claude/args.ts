@@ -35,6 +35,28 @@ export function claudeEnvironment(auth: "plan" | "api-key"): NodeJS.ProcessEnv {
   );
 }
 
+const output = ["--print", "--output-format", "stream-json", "--verbose", "--no-session-persistence"] as const;
+
+function requestArgs(request: ProviderRequest): string[] {
+  return [
+    ...(request.model === undefined ? [] : ["--model", request.model]),
+    ...(request.schema === undefined ? [] : ["--json-schema", JSON.stringify(request.schema)]),
+  ];
+}
+
+/**
+ * Arguments for full agent mode. Nobody is there to answer permission questions, so all are allowed.
+ * The user's own settings, CLAUDE.md, MCP servers and hooks apply, as in their terminal.
+ */
+export function buildClaudeAgentArgs(request: ProviderRequest, systemPromptFile: string | undefined): string[] {
+  return [
+    ...output,
+    "--permission-mode", "bypassPermissions",
+    ...(systemPromptFile === undefined ? [] : ["--append-system-prompt-file", systemPromptFile]),
+    ...requestArgs(request),
+  ];
+}
+
 /**
  * Arguments for one text-only answer: no tools, no MCP servers, no saved session,
  * and none of the user's hooks, settings or CLAUDE.md.
@@ -42,18 +64,14 @@ export function claudeEnvironment(auth: "plan" | "api-key"): NodeJS.ProcessEnv {
  */
 export function buildClaudeArgs(request: ProviderRequest, systemPromptFile: string): string[] {
   return [
-    "--print",
-    "--output-format", "stream-json",
-    "--verbose",
+    ...output,
     "--tools", "",
     "--strict-mcp-config",
     "--mcp-config", JSON.stringify({ mcpServers: {} }),
     "--setting-sources", "",
     "--settings", JSON.stringify({ disableAllHooks: true }),
     "--disable-slash-commands",
-    "--no-session-persistence",
     "--system-prompt-file", systemPromptFile,
-    ...(request.model === undefined ? [] : ["--model", request.model]),
-    ...(request.schema === undefined ? [] : ["--json-schema", JSON.stringify(request.schema)]),
+    ...requestArgs(request),
   ];
 }

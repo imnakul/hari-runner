@@ -12,6 +12,8 @@ Authorization: Bearer <output of `hari-runner token`>
 | `GET /v1/providers` | Shows what is installed, signed in or on hold |
 | `POST /v1/providers/:id/resume` | Tries a provider that is on hold again now |
 | `POST /v1/generate` | Runs a prompt and waits for the answer |
+| `POST /v1/chat/completions` | The same in OpenAI's format. See [below](#openai-style-api) |
+| `GET /v1/models` | Lists the names you can use as `model` there |
 | `POST /v1/jobs` | Creates a job, for now or later |
 | `GET /v1/jobs?status=queued&limit=50` | Lists jobs, newest first. Both filters are optional, and `limit` goes up to 200 |
 | `GET /v1/jobs/:id` | Shows one job |
@@ -30,11 +32,12 @@ For `generate`, `jobs`, and `request` inside a schedule. Unknown fields are refu
 | --- | --- |
 | `prompt` | Required. Up to 200,000 characters |
 | `system` | Standing instructions, such as tone or language |
-| `provider` | `claude`, `codex` or `antigravity`. Default: `defaultProvider` in the settings |
+| `provider` | `claude`, `codex`, `antigravity`, `opencode`, `command-code`, or one you added. Default: `defaultProvider` in the settings |
 | `fallback` | Providers it may switch to, in order. Default: `fallback` in the settings |
 | `model` | Model name for `provider`. Fallback providers use their own default |
 | `schema` | JSON Schema with `"type": "object"`, up to 6,000 characters. The answer is checked against it |
-| `timeoutSeconds` | 10 to 600. Default: 180 |
+| `agentFolder` | Turns on full agent mode in this folder. A full path, inside a folder allowed with `hari-runner allow` |
+| `timeoutSeconds` | 10 to 7200. Default: 180, or 1800 with `agentFolder` |
 
 Only for `jobs`:
 
@@ -59,9 +62,36 @@ For `schedules`: `name`, `cron` (five parts, at most once every 5 minutes), `tim
 }
 ```
 
-`json` is there only when you sent a `schema`. `warnings` tells you, for example, that Claude used paid extra usage. If your app closes the connection, the job is cancelled.
+`json` is there only when you sent a `schema`, and `steps` (a list such as `["Bash: npm test"]`) only with `agentFolder`. `warnings` tells you, for example, that Claude used paid extra usage. If your app closes the connection, the job is cancelled.
 
-Many HTTP clients give up after about 5 minutes. For long work, create a job and read it later.
+Many HTTP clients give up after about 5 minutes. For long work, such as an agent, create a job and read it later.
+
+## Full agent mode
+
+With `agentFolder`, the AI may change files, run commands and use the web without asking. Read the [warning in the README](../README.md#full-agent-mode) first.
+
+- Two agents never work in the same folder at the same time, or in a folder inside it. The second one waits.
+- Services with an OpenAI-style API can only write text. Naming one together with `agentFolder` gives `invalid_request`.
+- Problems before the agent has done anything, such as a missing sign-in, are handled as usual: wait, retry or fall back.
+- Once it has done something, or when it was cut off, the job is never repeated by itself. It ends as `failed` with `agent_stopped`, and `error.steps` lists what was done. Check the folder, then retry the job if you want to.
+
+## OpenAI-style API
+
+Base URL: `http://127.0.0.1:4777/v1`. API key: the output of `hari-runner token`.
+
+| Part of the request | What happens |
+| --- | --- |
+| `model` | `claude` uses that provider with its usual model, `claude/sonnet` an exact one. `default` uses `defaultProvider`. An unknown name gives 404 `model_not_found` |
+| `messages` | Text only. `system` and `developer` messages become the instructions |
+| `response_format` | `json_object` and `json_schema` work. The answer is checked, and `content` holds only the JSON |
+| `stream` | Works, but the whole answer arrives in one piece at the end |
+| `agentFolder`, `fallback`, `timeoutSeconds` | hari-runner's own fields, as above |
+| `temperature`, `max_tokens`, `stop`, `seed` and similar | Accepted, but have no effect. The coding tools have no such settings |
+| `tools`, images, audio, `n` above 1 | Refused with 400 |
+
+The answer has an extra `hari_runner` part with `provider`, `jobId`, `warnings` and `steps`. There is no `usage`, because the tools do not all report it. Only chat completions exist: no embeddings, and no Responses API.
+
+Errors have the same codes and statuses as below. When a stream has already started, the error arrives as an event inside it.
 
 ## A job
 
@@ -73,7 +103,7 @@ Many HTTP clients give up after about 5 minutes. For long work, create a job and
 | `usefulUntil` | After this time it becomes `missed` |
 | `attempts` | Failed attempts so far. Waiting for a limit or sign-in does not count |
 | `result` | Same as the `generate` answer, without `jobId` |
-| `error` | The last problem: `code`, `message`, and sometimes `provider` and `resetAt` |
+| `error` | The last problem: `code`, `message`, and sometimes `provider`, `resetAt` and `steps` |
 | `scheduleId`, `request`, `runAt`, `createdAt`, `startedAt`, `finishedAt` | Where the job came from, and its times |
 
 A schedule also shows `nextRunAt`, `lastRunAt` and `skippedRuns`. A run is skipped when the previous one is unfinished, or when the computer was off for several runs.
@@ -96,7 +126,9 @@ A schedule also shows `nextRunAt`, `lastRunAt` and `skippedRuns`. A run is skipp
 | `billing_mismatch` | 503 | The job would be billed somewhere other than the chosen place, so it was stopped | Show `message` |
 | `model_unavailable` | 422 | The model does not exist or is not on this plan | Choose another model |
 | `refused` | 422 | The AI declined | Change the prompt |
-| `tool_blocked` | 502 | The AI tried to use a tool | Ask for text only in the prompt |
+| `tool_blocked` | 502 | The AI tried to use a tool | Ask for text only in the prompt, or use `agentFolder` |
+| `agent_stopped` | 422 | An agent stopped part-way. `steps` lists what it did | Check the folder, then retry |
+| `model_not_found` | 404 | OpenAI-style API only: no such provider | Use a name from `GET /v1/models` |
 | `invalid_output` | 502 | The answer was empty, cut off or did not match the schema | Try again, or simplify the schema |
 | `timeout` | 504 | No answer in time | Raise `timeoutSeconds` |
 | `provider_error` | 502 | A problem at the provider | Try again later |

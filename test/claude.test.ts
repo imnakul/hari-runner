@@ -1,4 +1,4 @@
-import { chmodSync, copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -6,23 +6,9 @@ import { RunnerError } from "../src/errors.js";
 import { claudeEnvironment } from "../src/providers/claude/args.js";
 import { ClaudeOutputReader } from "../src/providers/claude/protocol.js";
 import { ClaudeProvider } from "../src/providers/claude/provider.js";
-import { setEnv, tempFolder } from "./helpers.js";
+import { installFake, noSteps, setEnv, tempFolder } from "./helpers.js";
 
-const FIXTURE = path.join(import.meta.dirname, "fixtures", "fake-claude.mjs");
-
-/** Installs the fake the way npm does: a script on macOS and Linux, a .cmd file on Windows. */
-function fakeClaude(): ClaudeProvider {
-  const dir = tempFolder();
-  if (process.platform === "win32") {
-    const file = path.join(dir, "claude.cmd");
-    writeFileSync(file, `@echo off\r\n"${process.execPath}" "${FIXTURE}" %*\r\n`);
-    return new ClaudeProvider({ enabled: true, auth: "plan", path: file });
-  }
-  const file = path.join(dir, "claude");
-  copyFileSync(FIXTURE, file);
-  chmodSync(file, 0o755);
-  return new ClaudeProvider({ enabled: true, auth: "plan", path: file });
-}
+const fakeClaude = (): ClaudeProvider => new ClaudeProvider({ enabled: true, auth: "plan", path: installFake("claude", "fake-claude.mjs") });
 
 const signal = (): AbortSignal => new AbortController().signal;
 
@@ -31,7 +17,7 @@ describe("running Claude Code", () => {
     const log = path.join(tempFolder(), "log.json");
     setEnv({ ANTHROPIC_API_KEY: "test-key", FAKE_LOG: log });
     const prompt = 'नमस्ते "quotes" & | > %PATH% $HOME `x`\nsecond line';
-    const output = await fakeClaude().generate({ prompt, system: "Be brief." }, signal());
+    const output = await fakeClaude().generate({ prompt, system: "Be brief." }, signal(), noSteps);
     expect(output.text).toBe(`You said: ${prompt}`);
     const seen = z
       .object({ args: z.array(z.string()), prompt: z.string(), cwd: z.string(), system: z.string(), apiKey: z.string().nullable() })
@@ -45,7 +31,7 @@ describe("running Claude Code", () => {
     const log = path.join(tempFolder(), "log.json");
     setEnv({ FAKE_LOG: log });
     const schema = { type: "object", title: 'a "b" & c | %PATH%' };
-    await fakeClaude().generate({ prompt: "hi", schema }, signal());
+    await fakeClaude().generate({ prompt: "hi", schema }, signal(), noSteps);
     const seen = z.object({ args: z.array(z.string()), prompt: z.string() }).parse(JSON.parse(readFileSync(log, "utf8")));
     const received = process.platform === "win32" ? seen.prompt.split("\n").at(-1) : seen.args[seen.args.indexOf("--json-schema") + 1];
     expect(JSON.parse(received ?? "")).toEqual(schema);
@@ -53,15 +39,34 @@ describe("running Claude Code", () => {
 
   it.each([["tools", "tool_blocked"], ["key", "billing_mismatch"]])("stops at once when it starts with %s", async (mode, code) => {
     setEnv({ FAKE_MODE: mode });
-    await expect(fakeClaude().generate({ prompt: "hi" }, signal())).rejects.toMatchObject({ code });
+    await expect(fakeClaude().generate({ prompt: "hi" }, signal(), noSteps)).rejects.toMatchObject({ code });
   });
 
   it("stops the process when the job is aborted", async () => {
     setEnv({ FAKE_MODE: "hang" });
     const controller = new AbortController();
-    const running = fakeClaude().generate({ prompt: "hi" }, controller.signal);
+    const running = fakeClaude().generate({ prompt: "hi" }, controller.signal, noSteps);
     setTimeout(() => { controller.abort(new RunnerError("timeout", "late")); }, 300);
     await expect(running).rejects.toMatchObject({ code: "timeout" });
+  });
+
+  it("works in the given folder with its tools on for an agent job, and reports what it does", async () => {
+    const log = path.join(tempFolder(), "log.json");
+    setEnv({ FAKE_LOG: log, FAKE_MODE: "agent" });
+    const agentFolder = realpathSync.native(tempFolder());
+    const steps: string[] = [];
+    const output = await fakeClaude().generate({ prompt: "Fix it", agentFolder }, signal(), (step) => steps.push(step));
+    expect(output.text).toBe("You said: Fix it");
+    expect(steps).toEqual(["Bash: npm test", "Edit: a.ts"]);
+    const seen = z.object({ args: z.array(z.string()), cwd: z.string() }).parse(JSON.parse(readFileSync(log, "utf8")));
+    expect(realpathSync.native(seen.cwd)).toBe(agentFolder);
+    expect(seen.args).toContain("bypassPermissions");
+    expect(seen.args).not.toContain("--tools");
+  });
+
+  it("still refuses to bill an API key in an agent job", async () => {
+    setEnv({ FAKE_MODE: "key" });
+    await expect(fakeClaude().generate({ prompt: "hi", agentFolder: tempFolder() }, signal(), noSteps)).rejects.toMatchObject({ code: "billing_mismatch" });
   });
 
   it("reports login without passing on account details, and warns about an API key", async () => {
@@ -75,7 +80,7 @@ describe("running Claude Code", () => {
   it("says so when it is not installed", async () => {
     const provider = new ClaudeProvider({ enabled: true, auth: "plan", path: "/nope/claude" });
     expect((await provider.check()).installed).toBe(false);
-    await expect(provider.generate({ prompt: "hi" }, signal())).rejects.toMatchObject({ code: "not_installed" });
+    await expect(provider.generate({ prompt: "hi" }, signal(), noSteps)).rejects.toMatchObject({ code: "not_installed" });
   });
 });
 

@@ -4,32 +4,16 @@ import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
-import { RunnerError, toRunnerError, type ErrorCode, type ErrorDetails } from "../errors.js";
+import { RunnerError, toRunnerError, type ErrorDetails } from "../errors.js";
 import type { JobEngine } from "../jobs/engine.js";
 import type { Logger } from "../logger.js";
 import { describeIssues, generateRequestSchema, jobRequestSchema, jobStatusSchema, scheduleRequestSchema } from "../schemas.js";
 import { VERSION } from "../version.js";
+import { retryAfter, STATUS_BY_CODE, type ErrorStatus } from "./errors.js";
+import { createOpenAiRoutes } from "./openai.js";
 
 const MAX_BODY_BYTES = 1024 * 1024;
 const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
-
-type ErrorStatus = 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429 | 500 | 502 | 503 | 504;
-
-const STATUS_BY_CODE: Record<ErrorCode, ErrorStatus> = {
-  invalid_request: 400,
-  not_installed: 503,
-  login_required: 503,
-  limit_reached: 429,
-  billing_mismatch: 503,
-  model_unavailable: 422,
-  tool_blocked: 502,
-  refused: 422,
-  invalid_output: 502,
-  timeout: 504,
-  provider_error: 502,
-  cancelled: 409,
-  missed: 503,
-};
 
 const listQuerySchema = z.object({
   status: jobStatusSchema.optional(),
@@ -91,9 +75,7 @@ export function createApp({ engine, token, allowedOrigins, logger }: AppOptions)
       logger.warn("request failed", { path: context.req.path, reason: toRunnerError(error).message });
       return errorResponse(context, 500, { code: "internal_error", message: "Something went wrong in hari-runner. Check its log." });
     }
-    if (error.resetAt) {
-      context.header("Retry-After", String(Math.max(1, Math.ceil((error.resetAt.getTime() - Date.now()) / 1000))));
-    }
+    if (error.resetAt) context.header("Retry-After", retryAfter(error.resetAt));
     return errorResponse(context, STATUS_BY_CODE[error.code], error.toDetails());
   });
   app.notFound((context) => errorResponse(context, 404, { code: "not_found", message: "Unknown address. See docs/API.md." }));
@@ -110,7 +92,8 @@ export function createApp({ engine, token, allowedOrigins, logger }: AppOptions)
     await next();
     return undefined;
   });
-  app.use(cors({ origin: [...origins], allowMethods: ["GET", "POST", "PATCH", "DELETE"], allowHeaders: ["Authorization", "Content-Type"] }));
+  // Any header is fine from an allowed page. OpenAI's library, for one, sends several of its own.
+  app.use(cors({ origin: [...origins], allowMethods: ["GET", "POST", "PATCH", "DELETE"] }));
 
   app.get("/v1/health", (context) => context.json({ ok: true, name: "hari-runner", version: VERSION }));
 
@@ -123,6 +106,7 @@ export function createApp({ engine, token, allowedOrigins, logger }: AppOptions)
     return undefined;
   });
   app.use(bodyLimit({ maxSize: MAX_BODY_BYTES }));
+  app.route("/v1", createOpenAiRoutes(engine, logger));
 
   app.get("/v1/providers", async (context) => context.json({ providers: await engine.checkProviders() }));
   app.post("/v1/providers/:id/resume", (context) =>

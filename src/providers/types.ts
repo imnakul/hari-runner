@@ -5,6 +5,8 @@ export type ProviderRequest = {
   system?: string;
   model?: string;
   schema?: Record<string, unknown>;
+  /** Set for a full agent job: the folder to work in, with tools switched on. Otherwise: text only. */
+  agentFolder?: string;
 };
 
 export type ProviderOutput = {
@@ -17,6 +19,9 @@ export type ProviderOutput = {
 
 export type ProviderCheck = Omit<ProviderStatus, "onHold">;
 
+/** Hears about each thing an agent does, such as `Bash: npm test`. */
+export type StepListener = (step: string) => void;
+
 /** A command to run in the user's own terminal, where the provider handles sign-in itself. */
 export type LoginCommand = { file: string; args: string[]; env: NodeJS.ProcessEnv };
 
@@ -26,15 +31,21 @@ export type LoginCommand = { file: string; args: string[]; env: NodeJS.ProcessEn
  *
  * Rules every provider follows:
  * - run the provider's own unmodified program, and never read its login files;
- * - return text only, with the tool's file, shell and web access switched off;
+ * - without `agentFolder`, return text only, with file, shell and web access switched off;
+ * - with it, call `onStep` before or as soon as each tool runs, because a job that has
+ *   started changing things is never repeated automatically;
  * - throw `RunnerError`, so the engine knows whether to wait, retry or stop.
  */
 export type Provider = {
   readonly id: string;
   readonly label: string;
+  /** Whether it can work as a full agent. */
+  readonly supportsAgent: boolean;
+  /** The model it uses when a request names none, if the config sets one. */
+  readonly model?: string | undefined;
   check(): Promise<ProviderCheck>;
   /** Must stop its child processes and reject with `signal.reason` when aborted. */
-  generate(request: ProviderRequest, signal: AbortSignal): Promise<ProviderOutput>;
-  /** `undefined` when the program is not installed. */
+  generate(request: ProviderRequest, signal: AbortSignal, onStep: StepListener): Promise<ProviderOutput>;
+  /** `undefined` when the program is not installed, or sign-in does not use a program. */
   loginCommand(): LoginCommand | undefined;
 };

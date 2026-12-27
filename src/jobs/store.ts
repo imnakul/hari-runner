@@ -308,6 +308,11 @@ export class JobStore {
       .run(now, now);
   }
 
+  /** Jobs that were running when the runner crashed. */
+  interruptedJobs(): StoredJob[] {
+    return z.array(jobRowSchema).parse(this.db.prepare("SELECT * FROM jobs WHERE status = 'running'").all());
+  }
+
   /**
    * Jobs cut off by a crash. Generating text has no side effects, so running them again is safe.
    * It counts as an attempt, so a job that crashes the runner cannot do so forever.

@@ -2,8 +2,8 @@ import path from "node:path";
 import type { ProviderConfig } from "../config.js";
 import { RunnerError } from "../errors.js";
 import { runAcpPrompt } from "./acp/run.js";
-import { createWorkFolder, environmentWithout, findExecutable, presentVariables, runProcess } from "./process.js";
-import type { LoginCommand, Provider, ProviderCheck, ProviderOutput, ProviderRequest } from "./types.js";
+import { environmentWithout, findExecutable, presentVariables, queryProgram, versionIn, type QueryResult } from "./process.js";
+import type { LoginCommand, Provider, ProviderCheck, ProviderOutput, ProviderRequest, StepListener } from "./types.js";
 
 const CHECK_TIMEOUT_MS = 30_000;
 const PROGRAM_NAMES = ["agy", "antigravity"] as const;
@@ -22,22 +22,24 @@ const INSTALL_HELP =
 export class AntigravityProvider implements Provider {
   readonly id = "antigravity";
   readonly label = "Antigravity";
+  readonly supportsAgent = true;
+  readonly model: string | undefined;
   private readonly config: ProviderConfig;
   private readonly apiKeyHome: string;
 
   /** `home` is the runner's own data folder. */
   constructor(config: ProviderConfig, home: string) {
     this.config = config;
+    this.model = config.model;
     this.apiKeyHome = path.join(home, "antigravity-api-key");
   }
 
   async check(): Promise<ProviderCheck> {
-    const base = { id: this.id, label: this.label, auth: this.config.auth };
+    const base = { id: this.id, label: this.label, auth: this.config.auth, agent: this.supportsAgent };
     const file = this.findBinary();
     if (file === undefined) return { ...base, installed: false, login: "unknown", help: INSTALL_HELP, warnings: [] };
     const version = await this.query(file, ["--version"]);
-    const number = /\d+\.\d+\.\d+/.exec(version.output)?.[0];
-    const shared = { ...base, installed: true, ...(number === undefined ? {} : { version: number }) };
+    const shared = { ...base, installed: true, ...versionIn(version.output) };
 
     if (this.config.auth === "api-key") {
       const hasKey = presentVariables(["GEMINI_API_KEY"]).length > 0;
@@ -63,7 +65,7 @@ export class AntigravityProvider implements Provider {
     };
   }
 
-  async generate(request: ProviderRequest, signal: AbortSignal): Promise<ProviderOutput> {
+  async generate(request: ProviderRequest, signal: AbortSignal, onStep: StepListener): Promise<ProviderOutput> {
     const file = this.findBinary();
     if (file === undefined) throw new RunnerError("not_installed", `Antigravity was not found. ${INSTALL_HELP}`, { provider: this.id });
     const usesKey = this.config.auth === "api-key";
@@ -73,7 +75,7 @@ export class AntigravityProvider implements Provider {
       // acpx only picks an API-key login when it finds the key under this name.
       process.env["ACPX_AUTH_GEMINI_API_KEY"] = key;
     }
-    const model = request.model ?? this.config.model;
+    const model = request.model ?? this.model;
     return runAcpPrompt(
       {
         provider: this.id,
@@ -81,8 +83,7 @@ export class AntigravityProvider implements Provider {
           file,
           "acp",
           "--process-per-session",
-          "--sandbox",
-          "--include-default-customizations=false",
+          ...(request.agentFolder === undefined ? ["--sandbox", "--include-default-customizations=false"] : []),
           // Key mode gets its own folder, so it cannot replace the saved Google login.
           ...(usesKey ? ["--gemini-dir", this.apiKeyHome] : []),
         ],
@@ -90,6 +91,7 @@ export class AntigravityProvider implements Provider {
       },
       { ...request, ...(model === undefined ? {} : { model }) },
       signal,
+      onStep,
     );
   }
 
@@ -102,21 +104,7 @@ export class AntigravityProvider implements Provider {
     return findExecutable(PROGRAM_NAMES, this.config.path);
   }
 
-  private async query(file: string, args: string[]): Promise<{ output: string; exitCode: number | null }> {
-    const folder = createWorkFolder();
-    try {
-      const outcome = await runProcess({
-        file,
-        args,
-        env: environmentWithout(PLAN_BLOCKED_VARIABLES),
-        cwd: folder.dir,
-        signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
-      });
-      return { output: `${outcome.stdout}\n${outcome.stderr}`, exitCode: outcome.exitCode };
-    } catch {
-      return { output: "", exitCode: null };
-    } finally {
-      folder.remove();
-    }
+  private query(file: string, args: string[]): Promise<QueryResult> {
+    return queryProgram(file, args, environmentWithout(PLAN_BLOCKED_VARIABLES), CHECK_TIMEOUT_MS);
   }
 }

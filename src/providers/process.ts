@@ -5,6 +5,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { spawn } from "cross-spawn";
 import { RunnerError } from "../errors.js";
+import type { ProviderOutput } from "./types.js";
 
 const IS_WINDOWS = process.platform === "win32";
 const KILL_GRACE_MS = 3_000;
@@ -23,6 +24,7 @@ function extraSearchDirs(): string[] {
     return [
       path.join(home, ".local", "bin"),
       ...(roaming ? [path.join(roaming, "npm")] : []),
+      path.join(home, ".opencode", "bin"),
       ...(local ? [path.join(local, "agy", "bin"), path.join(local, "Programs", "Antigravity")] : []),
     ];
   }
@@ -31,6 +33,7 @@ function extraSearchDirs(): string[] {
     path.join(home, ".claude", "local"),
     path.join(home, ".npm-global", "bin"),
     path.join(home, ".antigravity", "bin"),
+    path.join(home, ".opencode", "bin"),
     "/opt/homebrew/bin",
     "/usr/local/bin",
     "/usr/bin",
@@ -116,6 +119,7 @@ export type RunOptions = {
   stdin?: string;
   signal: AbortSignal;
   onLine?: (line: string) => void;
+  onErrorLine?: (line: string) => void;
 };
 
 export type RunOutcome = { exitCode: number | null; stdout: string; stderr: string };
@@ -151,8 +155,9 @@ export async function runProcess(options: RunOptions): Promise<RunOutcome> {
       finish();
       reject(new RunnerError("provider_error", `Could not start ${path.basename(options.file)}: ${error.message}`, { cause: error }));
     });
-    child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-      stderr = (stderr + chunk).slice(-STDERR_TAIL_CHARS);
+    createInterface({ input: child.stderr, crlfDelay: Infinity }).on("line", (line) => {
+      stderr = `${stderr}${line}\n`.slice(-STDERR_TAIL_CHARS);
+      options.onErrorLine?.(line);
     });
     createInterface({ input: child.stdout, crlfDelay: Infinity }).on("line", (line) => {
       if (options.onLine) options.onLine(line);
@@ -171,4 +176,62 @@ export async function runProcess(options: RunOptions): Promise<RunOutcome> {
     child.stdin.on("error", () => undefined);
     child.stdin.end(options.stdin ?? "");
   });
+}
+
+/** Turns a program's line-by-line output into an answer. */
+export type OutputReader = {
+  /** Returns an error when the run must be stopped immediately. */
+  read(line: string): RunnerError | undefined;
+  /** The same for the program's error output, for tools that report some problems only there. */
+  readError?(line: string): RunnerError | undefined;
+  /** Called once the program has ended. Throws when there is no usable answer. */
+  finish(exitCode: number | null, stderr: string): ProviderOutput;
+};
+
+/** Run a program and let `reader` watch it, so a run that goes wrong is stopped at once. */
+export async function runWithReader(options: Omit<RunOptions, "onLine" | "onErrorLine">, reader: OutputReader): Promise<ProviderOutput> {
+  const stop = new AbortController();
+  const stopOn = (problem: RunnerError | undefined): void => {
+    if (problem) stop.abort(problem);
+  };
+  const outcome = await runProcess({
+    ...options,
+    signal: AbortSignal.any([options.signal, stop.signal]),
+    onLine: (line) => { stopOn(reader.read(line)); },
+    onErrorLine: (line) => { stopOn(reader.readError?.(line)); },
+  });
+  return reader.finish(outcome.exitCode, outcome.stderr);
+}
+
+/** `output` is stdout and stderr together, because tools disagree about where a status message goes. */
+export type QueryResult = { stdout: string; output: string; exitCode: number | null };
+
+/** Ask a program something quick, such as its version. A failure or timeout gives an empty answer. */
+export async function queryProgram(file: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs = 20_000): Promise<QueryResult> {
+  const folder = createWorkFolder();
+  try {
+    const outcome = await runProcess({ file, args, env, cwd: folder.dir, signal: AbortSignal.timeout(timeoutMs) });
+    return { stdout: outcome.stdout, output: `${outcome.stdout}\n${outcome.stderr}`, exitCode: outcome.exitCode };
+  } catch {
+    return { stdout: "", output: "", exitCode: null };
+  } finally {
+    folder.remove();
+  }
+}
+
+const SECRET_NAME = /(?:^|_)(?:API_?KEY|ACCESS_KEY(?:_ID)?|TOKEN|SECRET|PAT)$/;
+const CLOUD_NAME = /^(?:AWS|AZURE|CLOUDFLARE|DATABRICKS|GOOGLE|SNOWFLAKE|VERTEX)_/;
+
+/**
+ * Names of set variables that hold a key or a cloud account. Tools that work with dozens of AI
+ * services pick these up by themselves, and could then bill an account the user did not choose.
+ */
+export function credentialVariables(): string[] {
+  return presentVariables(Object.keys(process.env)).filter((name) => SECRET_NAME.test(name.toUpperCase()) || CLOUD_NAME.test(name.toUpperCase()));
+}
+
+/** The first version number in a program's `--version` output. */
+export function versionIn(output: string): { version?: string } {
+  const version = /\d+\.\d+\.\d+/.exec(output)?.[0];
+  return version === undefined ? {} : { version };
 }

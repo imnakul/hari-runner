@@ -6,6 +6,9 @@ const MAX_SCHEMA_CHARS = 6_000;
 
 export const providerIdSchema = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/);
 
+/** Letters, digits and `. : / [ ] @ + ~ - _`. Anything else could be misread on a Windows command line. */
+export const modelNameSchema = z.string().regex(/^[A-Za-z0-9~@][\w.:/[\]@+~-]{0,149}$/, "model contains unsupported characters");
+
 const outputSchemaSchema = z
   .record(z.string(), z.unknown())
   .refine((schema) => schema["type"] === "object", 'schema must have "type": "object" at the top level')
@@ -24,10 +27,15 @@ export const generateRequestSchema = z.strictObject({
   /** Providers the runner may switch to. It never switches unless you list one here or in the config. */
   fallback: z.array(providerIdSchema).max(5).optional(),
   /** Model for the main provider. Fallback providers use their own default. */
-  model: z.string().regex(/^[A-Za-z0-9][\w.:/[\]-]{0,99}$/, "model contains unsupported characters").optional(),
+  model: modelNameSchema.optional(),
   /** JSON Schema. When set, the answer is parsed, checked against it and returned as `json`. */
   schema: outputSchemaSchema.optional(),
-  timeoutSeconds: z.number().int().min(10).max(600).optional(),
+  /**
+   * Turns on full agent mode: the AI works in this folder and may change files, run commands and
+   * use the web. The folder must be allowed first with `hari-runner allow`.
+   */
+  agentFolder: z.string().min(1).max(1_000).optional(),
+  timeoutSeconds: z.number().int().min(10).max(7_200).optional(),
 });
 
 export type GenerateRequest = z.infer<typeof generateRequestSchema>;
@@ -63,6 +71,8 @@ export const generateResultSchema = z.object({
   provider: z.string(),
   model: z.string().optional(),
   warnings: z.array(z.string()),
+  /** What the agent did, in order. Only for jobs with an `agentFolder`. */
+  steps: z.array(z.string()).optional(),
 });
 
 export type GenerateResult = z.infer<typeof generateResultSchema>;
@@ -112,7 +122,10 @@ export type Schedule = z.infer<typeof scheduleSchema>;
 export const providerStatusSchema = z.object({
   id: z.string(),
   label: z.string(),
-  auth: z.enum(["plan", "api-key"]),
+  /** Who pays: your plan, an API key, whatever the tool itself is set up with, or nobody (`none`, a local model). */
+  auth: z.enum(["plan", "api-key", "own", "none"]),
+  /** Whether it can work as a full agent. */
+  agent: z.boolean(),
   installed: z.boolean(),
   version: z.string().optional(),
   login: z.enum(["signed-in", "signed-out", "unknown"]),
