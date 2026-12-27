@@ -154,6 +154,14 @@ curl http://127.0.0.1:4777/v1/generate \
 
 On Windows, run this in Git Bash.
 
+### Browser extensions
+
+1. In your manifest, add `"host_permissions": ["http://127.0.0.1/*"]`.
+2. Add the extension's address to `allowedOrigins` in the [settings](#settings), then restart hari-runner. For Chrome and Edge it is `chrome-extension://<id>`, with the ID from `chrome://extensions`.
+3. Call it from the background script, popup or side panel. A content script counts as the web page it runs on, so let it ask the background script.
+
+Let the user paste the token into your extension's own settings. Never put it in the extension's code. A Firefox extension gets a different address on every computer.
+
 ### TypeScript
 
 Add it to your app with `npm install /path/to/hari-runner`, then:
@@ -258,7 +266,7 @@ It works with Claude, Codex, Antigravity, OpenCode, Command Code and added codin
 | `port` | `4777` | Where it listens |
 | `defaultProvider` | `"claude"` | Used when a request names none |
 | `fallback` | `[]` | Providers it may switch to when a request lists none |
-| `allowedOrigins` | `[]` | Web pages that may call it, such as `["http://localhost:3000"]` |
+| `allowedOrigins` | `[]` | Web pages and browser extensions that may call it, such as `["http://localhost:3000", "chrome-extension://<id>"]` |
 | `maxConcurrent` | `2` | Jobs at once. Each provider runs one at a time |
 | `agentFolders` | `[]` | Where a full agent may work. `hari-runner allow` adds to it |
 | `keepJobsForDays` | `30` | When finished jobs are deleted |
@@ -307,7 +315,7 @@ It works with Claude, Codex, Antigravity, OpenCode, Command Code and added codin
 | `Agents may not work in ... yet` | Run `hari-runner allow <folder>`, then restart hari-runner |
 | `Port 4777 is already in use` | Change `port` in the settings |
 | `Another hari-runner is already using this folder` | It is already running in another window |
-| `403 forbidden` from a web page | Add the page's address to `allowedOrigins` |
+| `403 forbidden` from a web page or extension | Add its address, shown in the message, to `allowedOrigins`. Then restart hari-runner |
 
 ## Work on it
 

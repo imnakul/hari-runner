@@ -53,6 +53,21 @@ describe("security", () => {
     expect(response.headers.get("access-control-allow-origin")).toBe("http://localhost:3000");
   });
 
+  it.each(["chrome-extension://abcdefghijklmnopabcdefghijklmnop", "moz-extension://11111111-2222-3333-4444-555555555555", "tauri://localhost"])(
+    "answers only the allowed extension or app %s",
+    async (extension) => {
+      const runner = await start(undefined, { allowedOrigins: [`${extension}/`] });
+      expect(await statusFor(runner, { origin: extension })).toBe(200);
+      expect(await statusFor(runner, { origin: "chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba" })).toBe(403);
+      // Sandboxed pages and local files call themselves "null".
+      expect(await statusFor(runner, { origin: "null" })).toBe(403);
+    },
+  );
+
+  it.each(["null", "file:///C:/page.html", "chrome-extension://", "localhost:3000", "*"])("refuses %s as an allowed address", async (address) => {
+    await expect(start(undefined, { allowedOrigins: [address] })).rejects.toThrow(/must look like/);
+  });
+
   it.skipIf(process.platform === "win32")("keeps its files private to this user", async () => {
     const { home } = await start();
     const mode = (file: string): number => statSync(path.join(home, file)).mode & 0o777;

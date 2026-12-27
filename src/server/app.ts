@@ -11,6 +11,7 @@ import { describeIssues, generateRequestSchema, jobRequestSchema, jobStatusSchem
 import { VERSION } from "../version.js";
 import { retryAfter, STATUS_BY_CODE, type ErrorStatus } from "./errors.js";
 import { createOpenAiRoutes } from "./openai.js";
+import { toOrigin } from "./origins.js";
 
 const MAX_BODY_BYTES = 1024 * 1024;
 const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
@@ -60,7 +61,7 @@ function notFound(context: Context, what: string): Response {
 
 /** The local HTTP API. See docs/API.md. */
 export function createApp({ engine, token, allowedOrigins, logger }: AppOptions): Hono {
-  const origins = new Set(allowedOrigins.map((origin) => new URL(origin).origin));
+  const origins = new Set(allowedOrigins.flatMap((address) => toOrigin(address) ?? []));
   const app = new Hono();
 
   app.onError((error, context) => {
@@ -87,7 +88,7 @@ export function createApp({ engine, token, allowedOrigins, logger }: AppOptions)
     }
     const origin = context.req.header("origin");
     if (origin !== undefined && !origins.has(origin)) {
-      return errorResponse(context, 403, { code: "forbidden", message: `Add ${origin} to allowedOrigins in the config to use it from this page.` });
+      return errorResponse(context, 403, { code: "forbidden", message: `Add ${origin} to allowedOrigins in the config, then restart hari-runner, to use it from there.` });
     }
     await next();
     return undefined;

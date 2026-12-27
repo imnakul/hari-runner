@@ -120,7 +120,7 @@ A schedule also shows `nextRunAt`, `lastRunAt` and `skippedRuns`. A run is skipp
 | --- | --- | --- | --- |
 | `invalid_request` | 400 or 413 | Something in the request is wrong | Fix it. `message` names the field |
 | `unauthorized` | 401 | Missing or wrong token | Use the output of `hari-runner token` |
-| `forbidden` | 403 | Unknown web page or host name | Add the page to `allowedOrigins` |
+| `forbidden` | 403 | Unknown web page, browser extension or host name | Add its address to `allowedOrigins`, then restart hari-runner |
 | `not_found` | 404 | No such job, schedule, provider or address | |
 | `limit_reached` | 429 | The plan is at its limit | Wait until `resetAt`, or for the `Retry-After` seconds |
 | `login_required` | 503 | Not signed in | Ask the user to run `hari-runner login <provider>` |
