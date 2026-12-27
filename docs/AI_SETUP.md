@@ -14,19 +14,15 @@ You are setting up hari-runner on the user's own computer. It is a local program
 
 ## Steps
 
-Run these in the `hari-runner` folder.
-
 1. **Check Node.js.** `node --version` must be 22.13 or newer. If it is not, ask the user before you change it.
 
 2. **Ask which providers they pay for:** Claude, Codex (ChatGPT), Antigravity (Google AI), OpenCode, Command Code, or something else.
 
-3. **Install.** Without Codex, use `npm install --omit=optional`, which saves about 420 MB.
+3. **Install.**
    ```bash
-   npm install
-   npm run build
-   npm link
+   npm install -g hari-runner
    ```
-   If `npm link` fails with a permission error, do not use `sudo`. Use `node <full path>/dist/cli.js` wherever this guide says `hari-runner`.
+   If it fails with a permission error, do not use `sudo`. Use `npx hari-runner` wherever this guide says `hari-runner`.
 
 4. **Create the settings.**
    ```bash
@@ -36,7 +32,7 @@ Run these in the `hari-runner` folder.
 
 5. **Adjust `~/.hari-runner/config.json`.** Set `enabled` to `false` for providers the user does not have (or run `hari-runner remove <name>`), and `defaultProvider` to one they do. Leave `fallback` empty unless they say that hari-runner may switch provider.
 
-6. **Install what is missing**, with the user's agreement: [Claude Code](https://claude.com/product/claude-code) or the [Antigravity CLI](https://antigravity.google) 1.6 or newer, `npm install -g opencode-ai`, or `npm install -g command-code`. Codex is already included.
+6. **Install what is missing**, with the user's agreement: [Claude Code](https://claude.com/product/claude-code) the [Antigravity CLI](https://antigravity.google) 1.6 or newer, `npm install -g @openai/codex`, `npm install -g opencode-ai` or `npm install -g command-code`.
 
    For anything else, run `hari-runner add` to see what it knows, such as `openrouter` or `ollama`. If a provider needs an API key, ask the user to run `hari-runner add <name>` themselves in their own terminal, because it asks for the key there. Tell them that such keys can cost money.
 
@@ -65,7 +61,7 @@ Do this only if the user asks.
 2. Add `HARI_RUNNER_TOKEN` to the app's local `.env` file, with the value from `hari-runner token`. Check that git ignores that file.
 3. Call hari-runner from the app's local backend, desktop process or script. A hosted website cannot reach the user's computer.
 4. If the app already uses OpenAI's library or lets you set an OpenAI address, only change its base URL to `http://127.0.0.1:4777/v1`, its key to the token, and its model to a provider name such as `claude`. See "OpenAI-style API" in API.md for what is not supported.
-5. For a new Node.js integration, run `npm install <full path to the hari-runner folder>` and import `createClient` from `hari-runner/client`. Other languages use plain HTTP.
+5. For a new Node.js integration, run `npm install hari-runner` and import `createClient` from `hari-runner/client`. Other languages use plain HTTP.
 6. Use `generate` when a person is waiting, and `jobs` or `schedules` for everything else.
 7. Handle at least these cases in the app's screens:
    - hari-runner is not running (`unreachable` in the TypeScript client)

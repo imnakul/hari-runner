@@ -24,4 +24,6 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm run build
-      - run: node dist/cli.js --version
+      # Install it the way npm users get it, to catch a missing file or dependency.
+      - run: npm install -g "./$(npm pack --silent | tail -n 1)" && hari-runner --version && hari-runner add
+        shell: bash
