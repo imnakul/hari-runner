@@ -1,5 +1,7 @@
 # hari-runner
 
+*Headless AI Relay Interface*
+
 [![CI](https://github.com/imnakul/hari-runner/actions/workflows/ci.yml/badge.svg)](https://github.com/imnakul/hari-runner/actions/workflows/ci.yml)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 ![Node.js 22.13 or newer](https://img.shields.io/badge/node-%3E%3D22.13-339933)
