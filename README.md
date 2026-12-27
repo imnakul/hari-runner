@@ -1,4 +1,4 @@
-# hari-runner
+<img src="docs/assets/hari-runner.png" alt="hari-runner" width="360">
 
 *Headless AI Relay Interface*
 
@@ -14,6 +14,8 @@ Works with Claude, Codex (ChatGPT), Antigravity, OpenCode and Command Code plans
 [Set up](#set-up) · [Let your Claude set it up](#or-let-your-claude-set-it-up) · [Use it from your app](#use-it-from-your-app) · [Full agent mode](#full-agent-mode) · [Is it safe?](#is-it-safe) · [API](docs/API.md)
 
 ## How it works
+
+![hari-runner running demo](docs/assets/hari-runner.gif)
 
 ```
 your app  →  hari-runner (your computer)  →  Claude Code / Codex / OpenCode / ...  →  your plan
