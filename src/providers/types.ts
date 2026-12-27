@@ -1,3 +1,5 @@
+import type { FileSupport } from "../attachments/index.js";
+import type { Attachment } from "../attachments/text.js";
 import type { ProviderStatus } from "../schemas.js";
 
 export type ProviderRequest = {
@@ -7,6 +9,8 @@ export type ProviderRequest = {
   schema?: Record<string, unknown>;
   /** Set for a full agent job: the folder to work in, with tools switched on. Otherwise: text only. */
   agentFolder?: string;
+  /** Files to show to the model, only of the kinds in `Provider.files`. */
+  files?: readonly Attachment[];
 };
 
 export type ProviderOutput = {
@@ -17,7 +21,7 @@ export type ProviderOutput = {
   warnings: string[];
 };
 
-export type ProviderCheck = Omit<ProviderStatus, "onHold">;
+export type ProviderCheck = Omit<ProviderStatus, "onHold" | "images">;
 
 /** Hears about each thing an agent does, such as `Bash: npm test`. */
 export type StepListener = (step: string) => void;
@@ -41,6 +45,8 @@ export type Provider = {
   readonly label: string;
   /** Whether it can work as a full agent. */
   readonly supportsAgent: boolean;
+  /** Files it can take as they are. Documents it cannot take reach it as text. */
+  readonly files: FileSupport;
   /** The model it uses when a request names none, if the config sets one. */
   readonly model?: string | undefined;
   check(): Promise<ProviderCheck>;

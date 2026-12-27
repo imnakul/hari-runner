@@ -14,6 +14,9 @@ export const START = Date.parse("2026-01-05T08:00:00Z"); // a Monday
 export const MINUTE = 60_000;
 export const HOUR = 60 * MINUTE;
 
+/** A small red square. */
+export const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC", "base64");
+
 export function tempFolder(): string {
   const dir = mkdtempSync(path.join(tmpdir(), "hari-runner-test-"));
   onTestFinished(() => {
@@ -37,6 +40,7 @@ export function fakeProvider(id: string, answer: Answer = () => say(`${id} answe
     id,
     label: id,
     supportsAgent: true,
+    files: { images: true, pdfs: false },
     calls: [],
     answer,
     check: () => Promise.resolve({ id, label: id, auth: "plan", agent: true, installed: true, login: "signed-in", warnings: [] }),

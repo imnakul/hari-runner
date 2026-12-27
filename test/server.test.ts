@@ -91,7 +91,7 @@ describe("requests", () => {
     expect(await post("{oops")).toMatchObject({ status: 400, body: { error: { message: /not valid JSON/ } } });
     expect(await post("{}")).toMatchObject({ status: 400, body: { error: { message: /^prompt:/ } } });
     expect(await post('{"prompt":"x","promt":"y"}')).toMatchObject({ status: 400, body: { error: { message: /promt/ } } });
-    expect(await post(JSON.stringify({ prompt: "x".repeat(1_100_000) }))).toMatchObject({ status: 413 });
+    expect(await post(JSON.stringify({ prompt: "x".repeat(31 * 1024 * 1024) }))).toMatchObject({ status: 413 });
   });
 
   it("works end to end through the client", async () => {

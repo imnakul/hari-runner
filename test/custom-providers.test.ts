@@ -9,7 +9,7 @@ import { agentNames, catalogEntry, serviceNames } from "../src/providers/catalog
 import { AcpProvider } from "../src/providers/custom/acp.js";
 import { OpenAiProvider, resetTime } from "../src/providers/custom/openai.js";
 import { createProviders } from "../src/providers/index.js";
-import { fakeService, noSteps, setEnv, tempFolder } from "./helpers.js";
+import { fakeService, noSteps, PNG, setEnv, tempFolder } from "./helpers.js";
 
 const answer = (message: object, finish = "stop"): object => ({ model: "real-model", choices: [{ index: 0, finish_reason: finish, message }] });
 const signal = (): AbortSignal => AbortSignal.timeout(10_000);
@@ -47,6 +47,14 @@ describe("a service with an OpenAI-style API", () => {
   ])("status %i with %j becomes %s", async (status, reply, code) => {
     const { url } = await fakeService(status, reply);
     await expect(service(url).generate({ prompt: "hi" }, signal())).rejects.toMatchObject({ code });
+  });
+
+  it("sends images in OpenAI's format", async () => {
+    const { url, requests } = await fakeService(200, answer({ content: "Red" }));
+    await service(url).generate({ prompt: "Which colour?", files: [{ name: "a.png", type: "image/png", data: PNG }] }, signal());
+    expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
+      messages: [{ content: [{ type: "image_url", image_url: { url: `data:image/png;base64,${PNG.toString("base64")}` } }, { type: "text", text: "Which colour?" }] }],
+    });
   });
 
   it("reads when a limit ends", async () => {

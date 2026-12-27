@@ -19,7 +19,7 @@ import { CodexOutputReader } from "./protocol.js";
 
 const API_KEY_VARIABLES = ["CODEX_API_KEY", "OPENAI_API_KEY"] as const;
 const PLAN_BLOCKED_VARIABLES = [...API_KEY_VARIABLES, "CODEX_ACCESS_TOKEN", "OPENAI_BASE_URL"] as const;
-const INSTALL_HELP = "Run `npm install` again in the hari-runner folder without `--omit=optional`, or install the Codex CLI yourself.";
+const INSTALL_HELP = "Install Codex with `npm install -g @openai/codex`, then run `hari-runner login codex`.";
 
 /** Codex features that could touch the computer or the web, or use the plan for extra work. */
 const DISABLED_FEATURES = [
@@ -39,6 +39,9 @@ const DISABLED_FEATURES = [
   "view_image",
 ] as const;
 
+/** `--image` takes every value up to the next option, so it must not stand last. */
+const imageArgs = (images: readonly string[]): string[] => images.flatMap((file) => ["--image", file]);
+
 /**
  * Arguments for one text-only answer.
  *
@@ -47,9 +50,10 @@ const DISABLED_FEATURES = [
  * ignore the user's config and MCP servers, and it leaves nothing in the user's Codex history.
  * `test/codex.test.ts` attacks the real Codex to check the lock.
  */
-export function buildCodexArgs(model?: string): string[] {
+export function buildCodexArgs(model?: string, images: readonly string[] = []): string[] {
   return [
     "exec",
+    ...imageArgs(images),
     "--json",
     "--ephemeral",
     "--ignore-user-config",
@@ -71,9 +75,10 @@ export function buildCodexArgs(model?: string): string[] {
  * Arguments for full agent mode. Nobody is there to answer permission questions, so all are allowed.
  * The user's own config and MCP servers apply, but requests always go to OpenAI, so to the chosen plan or key.
  */
-export function buildCodexAgentArgs(model?: string): string[] {
+export function buildCodexAgentArgs(model?: string, images: readonly string[] = []): string[] {
   return [
     "exec",
+    ...imageArgs(images),
     "--json",
     "--ephemeral",
     "--skip-git-repo-check",
@@ -86,11 +91,12 @@ export function buildCodexAgentArgs(model?: string): string[] {
 
 type Command = { file: string; args: string[] };
 
-/** Runs OpenAI's official Codex CLI, which is installed together with hari-runner. */
+/** Runs OpenAI's official Codex CLI. */
 export class CodexProvider implements Provider {
   readonly id = "codex";
   readonly label = "Codex";
   readonly supportsAgent = true;
+  readonly files = { images: true, pdfs: false };
   readonly model: string | undefined;
   private readonly config: ProviderConfig;
   private readonly apiKeyHome: string;
@@ -142,10 +148,11 @@ export class CodexProvider implements Provider {
     const isAgent = request.agentFolder !== undefined;
     const folder = createWorkFolder();
     try {
+      const images = folder.addFiles(request.files ?? []);
       const output = await runWithReader(
         {
           file: codex.file,
-          args: [...codex.args, ...(isAgent ? buildCodexAgentArgs(model) : buildCodexArgs(model))],
+          args: [...codex.args, ...(isAgent ? buildCodexAgentArgs(model, images) : buildCodexArgs(model, images))],
           env: this.environment(),
           cwd: request.agentFolder ?? folder.dir,
           stdin: composePrompt(request),
@@ -193,7 +200,7 @@ export class CodexProvider implements Provider {
         const packageFile = createRequire(import.meta.url).resolve("@openai/codex/package.json");
         return { file: process.execPath, args: [path.join(path.dirname(packageFile), "bin", "codex.js")] };
       } catch {
-        // Installed with `--omit=optional`. Fall through to the user's own copy.
+        // Only a copy of the source code has it, for the tests. Fall through to the user's own.
       }
     }
     const file = findExecutable(["codex"], this.config.path);

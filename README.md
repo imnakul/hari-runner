@@ -3,6 +3,7 @@
 *Headless AI Relay Interface*
 
 [![CI](https://github.com/imnakul/hari-runner/actions/workflows/ci.yml/badge.svg)](https://github.com/imnakul/hari-runner/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/hari-runner)](https://www.npmjs.com/package/hari-runner)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 ![Node.js 22.13 or newer](https://img.shields.io/badge/node-%3E%3D22.13-339933)
 ![OpenAI-compatible](https://img.shields.io/badge/API-OpenAI--compatible-black)
@@ -11,7 +12,7 @@
 
 Works with Claude, Codex (ChatGPT), Antigravity, OpenCode and Command Code plans. You can also [add any other provider](#add-any-other-provider), such as OpenRouter or Ollama.
 
-[Set up](#set-up) · [Let your Claude set it up](#or-let-your-claude-set-it-up) · [Use it from your app](#use-it-from-your-app) · [Full agent mode](#full-agent-mode) · [Is it safe?](#is-it-safe) · [API](docs/API.md)
+[Set up](#set-up) · [Let your Claude set it up](#or-let-your-claude-set-it-up) · [Use it from your app](#use-it-from-your-app) · [Images and documents](#images-and-documents) · [Full agent mode](#full-agent-mode) · [Is it safe?](#is-it-safe) · [API](docs/API.md)
 
 ## How it works
 
@@ -25,6 +26,7 @@ hari-runner is a small program on your computer. Your app sends it a prompt, now
 
 - **One bill instead of two.** An API charges for every request, on top of your subscription. hari-runner uses the subscription itself.
 - **Get the full value of your plan.** For regular use, a plan usually includes much more AI than the same money buys through an API. Put the part you do not use to work.
+- **Send images and documents too.** Photos, PDFs, Word, Excel, PowerPoint and text files.
 - **Plug it into your product.** Connect it over HTTP, with the TypeScript client, or by changing the base URL in an app made for OpenAI.
 - **Never pay by surprise.** In the default plan mode, API keys on your computer are ignored, and a job that would be billed to one is stopped.
 
@@ -42,27 +44,21 @@ Your plan's normal limits and rules still apply. If you build something for othe
 You need [Node.js](https://nodejs.org) 22.13 or newer, and a plan with at least one provider below. The commands are the same on Windows, macOS and Linux.
 
 ```bash
-git clone https://github.com/imnakul/hari-runner.git
-cd hari-runner
-npm install
-npm run build
-npm link
+npm install -g hari-runner
 ```
 
-`npm link` makes the `hari-runner` command work everywhere. hari-runner is not on npm yet, so `npx hari-runner` will not work.
+If you get a permission error on macOS or Linux, [follow npm's fix](https://docs.npmjs.com/resolving-eacces-permissions-errors-when-installing-packages-globally) instead of using `sudo`. To update later, run the same command again.
 
 Then sign in to the providers you want:
 
 | Provider | Install | Sign in |
 | --- | --- | --- |
 | Claude | [Claude Code](https://claude.com/product/claude-code) | `hari-runner login claude` |
-| Codex | Comes with `npm install` (about 420 MB) | `hari-runner login codex` |
+| Codex | `npm install -g @openai/codex` | `hari-runner login codex` |
 | Antigravity | [Antigravity CLI](https://antigravity.google) 1.6 or newer | `hari-runner login antigravity` |
 | OpenCode | `npm install -g opencode-ai` | `hari-runner login opencode` |
 | Command Code | `npm install -g command-code` | `hari-runner login command-code` |
 | OpenRouter, Ollama and others | [Add any other provider](#add-any-other-provider) | |
-
-Not using Codex? `npm install --omit=optional` skips its download.
 
 Check it, then start it:
 
@@ -86,8 +82,8 @@ Paste this into Claude Code, or any other coding agent, on your own computer:
 Set up hari-runner on this computer for me. It lets my apps use the AI plan I already
 pay for, with no API key and no extra API cost.
 
-1. Clone https://github.com/imnakul/hari-runner unless I already have it.
-2. Read docs/AI_SETUP.md in that folder and follow it step by step.
+1. Run `npm install -g hari-runner`, unless I already have it.
+2. Read https://github.com/imnakul/hari-runner/blob/main/docs/AI_SETUP.md and follow it step by step.
 3. I will do every sign-in myself. Never ask me for a password, token or API key,
    and never open a provider's login files.
 4. Finish by showing me one real answer from hari-runner, and tell me in plain words
@@ -143,7 +139,7 @@ const chat = await ai.chat.completions.create({
 });
 ```
 
-Chats, streaming and JSON output work. Images and your app's own tools (function calling) do not. [Details](docs/API.md#openai-style-api)
+Chats, streaming, JSON output, images and files work. Your app's own tools (function calling) do not. [Details](docs/API.md#openai-style-api)
 
 ### Any language (HTTP)
 
@@ -166,7 +162,7 @@ Let the user paste the token into your extension's own settings. Never put it in
 
 ### TypeScript
 
-Add it to your app with `npm install /path/to/hari-runner`, then:
+Add it to your app with `npm install hari-runner`, then:
 
 ```ts
 import { createClient } from "hari-runner/client";
@@ -207,6 +203,35 @@ await ai.createSchedule({
 ```
 
 All endpoints, fields and error codes are in [docs/API.md](docs/API.md).
+
+## Images and documents
+
+```bash
+hari-runner ask "What is wrong with this bill?" --file bill.pdf --file receipt.jpg
+```
+
+From your app, add the content as base64:
+
+```ts
+const photo = await readFile("chai.jpg", "base64"); // from node:fs/promises
+const { text } = await ai.generate({
+  prompt: "Write a caption for this photo",
+  attachments: [{ name: "chai.jpg", data: photo }],
+});
+```
+
+This works in jobs, schedules, full agent mode and the OpenAI-style address too. Up to 20 files, 20 MB together.
+
+| Provider | Images (PNG, JPEG, GIF, WebP) | PDF | Word, Excel, PowerPoint, text and code |
+| --- | --- | --- | --- |
+| Claude | Yes | Yes, with pictures and scans | As text |
+| Codex | Yes | As text | As text |
+| OpenCode, Antigravity, added services and agents | If the model can see images | As text | As text |
+| Command Code | No | As text | As text |
+
+"As text" means that hari-runner reads the words and tables out of the file, but not its pictures or layout. In Excel files, formulas show their last saved result.
+
+Videos and sound do not work yet. For a video, send a few frames as images, and its transcript as text. The AI can look at images, but it cannot make them here.
 
 ## Full agent mode
 
@@ -282,7 +307,8 @@ It works with Claude, Codex, Antigravity, OpenCode, Command Code and added codin
 - It listens only on your own computer, and every request needs your token.
 - It never reads, stores or sends your plan logins. Each provider's own tool handles that.
 - An API key that you add with `hari-runner login` is saved in `~/.hari-runner/keys.json` and sent only to that service. To keep it out of that file, set it as an environment variable instead, such as `OPENROUTER_API_KEY`.
-- Unless you use [full agent mode](#full-agent-mode), jobs can only write text. The AI cannot open your files, run commands or browse the web. If it tries to use any tool, the job is stopped.
+- Attachments are saved with their job, and deleted with it after `keepJobsForDays`. A document can hold hidden instructions for the AI, so in full agent mode only attach files you trust.
+- Unless you use [full agent mode](#full-agent-mode), jobs can only write text. The AI sees only the files you attach. It cannot open others, run commands or browse the web. If it tries to use any tool, the job is stopped.
 - Your settings, token, keys, prompts and answers stay in `~/.hari-runner`, readable only by your user account on macOS and Linux.
 
 <details>
@@ -322,10 +348,13 @@ It works with Claude, Codex, Antigravity, OpenCode, Command Code and added codin
 ## Work on it
 
 ```bash
+git clone https://github.com/imnakul/hari-runner.git
+cd hari-runner
+npm install
 npm run check   # types, lint and tests
 ```
 
-The tests need no account and use none of your plan. To build in another provider, implement `Provider` in [src/providers/types.ts](src/providers/types.ts).
+`npm run build` and then `npm link` make the `hari-runner` command use your copy. `npm install` also downloads Codex (about 420 MB) for the tests, which need no account and use none of your plan. To build in another provider, implement `Provider` in [src/providers/types.ts](src/providers/types.ts). To publish a new version, see [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Licence
 

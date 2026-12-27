@@ -6,7 +6,7 @@ import { RunnerError } from "../src/errors.js";
 import { claudeEnvironment } from "../src/providers/claude/args.js";
 import { ClaudeOutputReader } from "../src/providers/claude/protocol.js";
 import { ClaudeProvider } from "../src/providers/claude/provider.js";
-import { installFake, noSteps, setEnv, tempFolder } from "./helpers.js";
+import { installFake, noSteps, PNG, setEnv, tempFolder } from "./helpers.js";
 
 const fakeClaude = (): ClaudeProvider => new ClaudeProvider({ enabled: true, auth: "plan", path: installFake("claude", "fake-claude.mjs") });
 
@@ -25,6 +25,25 @@ describe("running Claude Code", () => {
     expect(seen).toMatchObject({ prompt, system: "Be brief.", apiKey: null });
     expect(seen.args[seen.args.indexOf("--tools") + 1]).toBe("");
     expect(existsSync(seen.cwd)).toBe(false);
+  });
+
+  it("shows images and PDFs to the model", async () => {
+    const log = path.join(tempFolder(), "log.json");
+    setEnv({ FAKE_LOG: log });
+    const files = [{ name: "a.png", type: "image/png", data: PNG }, { name: "b.pdf", type: "application/pdf", data: Buffer.from("%PDF-") }];
+    await fakeClaude().generate({ prompt: "Look", files }, signal(), noSteps);
+    const seen = z.object({ args: z.array(z.string()), prompt: z.string() }).parse(JSON.parse(readFileSync(log, "utf8")));
+    expect(seen.args[seen.args.indexOf("--input-format") + 1]).toBe("stream-json");
+    expect(JSON.parse(seen.prompt)).toMatchObject({
+      type: "user",
+      message: {
+        content: [
+          { type: "image", source: { type: "base64", media_type: "image/png", data: PNG.toString("base64") } },
+          { type: "document", source: { media_type: "application/pdf" } },
+          { type: "text", text: "Look" },
+        ],
+      },
+    });
   });
 
   it("passes a schema with special characters unchanged", async () => {

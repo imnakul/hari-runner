@@ -27,6 +27,7 @@ export class OpenAiProvider implements Provider {
   readonly id: string;
   readonly label: string;
   readonly supportsAgent = false;
+  readonly files = { images: true, pdfs: false };
   readonly model: string | undefined;
   private readonly config: OpenAiProviderConfig;
   private readonly home: string;
@@ -82,7 +83,7 @@ export class OpenAiProvider implements Provider {
           messages: [
             ...(request.system === undefined ? [] : [{ role: "system", content: request.system }]),
             // Not every service enforces a schema, so ask in words. The engine checks the answer.
-            { role: "user", content: request.schema === undefined ? request.prompt : `${request.prompt}\n\n${describeSchema(request.schema)}` },
+            { role: "user", content: userContent(request) },
           ],
         }),
         // Never pass the key on to another address.
@@ -145,6 +146,14 @@ export class OpenAiProvider implements Provider {
       default: return response.ok ? classifyMessage(this.id, message) : make("provider_error");
     }
   }
+}
+
+/** Plain text where possible, because not every service understands a list of parts. */
+function userContent({ prompt, schema, files }: ProviderRequest): string | object[] {
+  const text = schema === undefined ? prompt : `${prompt}\n\n${describeSchema(schema)}`;
+  if (files === undefined) return text;
+  const images = files.map(({ type, data }) => ({ type: "image_url", image_url: { url: `data:${type};base64,${data.toString("base64")}` } }));
+  return [...images, { type: "text", text }];
 }
 
 function parseJson(text: string): unknown {

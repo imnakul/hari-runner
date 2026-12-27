@@ -5,7 +5,7 @@ import { z } from "zod";
 import { CommandCodeProvider } from "../src/providers/command-code/provider.js";
 import { OpenCodeProvider, TEXT_CONFIG } from "../src/providers/opencode/provider.js";
 import { credentialVariables } from "../src/providers/process.js";
-import { installFake, noSteps, setEnv, tempFolder } from "./helpers.js";
+import { installFake, noSteps, PNG, setEnv, tempFolder } from "./helpers.js";
 
 const plan = { enabled: true, auth: "plan" } as const;
 const openCode = (): OpenCodeProvider => new OpenCodeProvider({ ...plan, path: installFake("opencode", "fake-opencode.mjs") });
@@ -42,6 +42,15 @@ describe("OpenCode", () => {
   ])("%s becomes %s", async (mode, code) => {
     setEnv({ FAKE_MODE: mode });
     await expect(openCode().generate({ prompt: "hi" }, signal(), noSteps)).rejects.toMatchObject({ code });
+  });
+
+  it("passes on images, but not to a model that cannot see them", async () => {
+    const log = newLog();
+    const files = [{ name: "photo.png", type: "image/png", data: PNG }];
+    expect((await openCode().generate({ prompt: "hi", model: "x/eyes", files }, signal(), noSteps)).warnings).toEqual([]);
+    expect(read(log)[0]).toMatchObject({ files: [PNG.toString("base64")] });
+    await expect(openCode().generate({ prompt: "hi", model: "x/blind", files }, signal(), noSteps)).rejects.toMatchObject({ code: "invalid_request" });
+    expect((await openCode().generate({ prompt: "hi", files }, signal(), noSteps)).warnings.join()).toMatch(/could not check/);
   });
 
   it("works as an agent, and keeps the session so the user can look it up", async () => {

@@ -39,6 +39,7 @@ For `generate`, `jobs`, and `request` inside a schedule. Unknown fields are refu
 | `model` | Model name for `provider`. Fallback providers use their own default |
 | `schema` | JSON Schema with `"type": "object"`, up to 6,000 characters. The answer is checked against it |
 | `agentFolder` | Turns on full agent mode in this folder. A full path, inside a folder allowed with `hari-runner allow` |
+| `attachments` | Images and documents. See [below](#attachments) |
 | `timeoutSeconds` | 10 to 7200. Default: 180, or 1800 with `agentFolder` |
 
 Only for `jobs`:
@@ -50,6 +51,21 @@ Only for `jobs`:
 | `idempotencyKey` | The same key returns the first job instead of making another |
 
 For `schedules`: `name`, `cron` (five parts, at most once every 5 minutes), `timezone` (such as `Asia/Kolkata`, default: this computer's), `usefulForMinutes`, and `request`.
+
+## Attachments
+
+```json
+{
+  "prompt": "Write a caption for this photo",
+  "attachments": [{ "name": "chai.jpg", "data": "<the file's content as base64, or a data URL>" }]
+}
+```
+
+- Up to 20 files, 20 MB together. `name` is shown to the AI, so the prompt can refer to it.
+- Works with PNG, JPEG, GIF and WebP images, PDF, Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`) and any text file. The type is recognised from the content, not the name.
+- Each provider gets a file as it is if it can, and otherwise as text. The [README](../README.md#images-and-documents) shows which. Text from documents may add up to 600,000 characters.
+- `images` in `GET /v1/providers` is `false` when a provider cannot take images. Sending it one gives `invalid_request`. For the others, it still depends on the model.
+- Jobs and schedules show `name`, `type`, `size` and `hash` for each file, not its content. The content is kept as long as the job or schedule.
 
 ## Answer from `generate`
 
@@ -84,12 +100,12 @@ Base URL: `http://127.0.0.1:4777/v1`. API key: the output of `hari-runner token`
 | Part of the request | What happens |
 | --- | --- |
 | `model` | `claude` uses that provider with its usual model, `claude/sonnet` an exact one. `default` uses `defaultProvider`. An unknown name gives 404 `model_not_found` |
-| `messages` | Text only. `system` and `developer` messages become the instructions |
+| `messages` | Text, `image_url` with a data URL, and `file` with `file_data`. Web addresses and uploaded files (`file_id`) are refused. `system` and `developer` messages become the instructions |
 | `response_format` | `json_object` and `json_schema` work. The answer is checked, and `content` holds only the JSON |
 | `stream` | Works, but the whole answer arrives in one piece at the end |
 | `agentFolder`, `fallback`, `timeoutSeconds` | hari-runner's own fields, as above |
 | `temperature`, `max_tokens`, `stop`, `seed` and similar | Accepted, but have no effect. The coding tools have no such settings |
-| `tools`, images, audio, `n` above 1 | Refused with 400 |
+| `tools`, audio, `n` above 1 | Refused with 400 |
 
 The answer has an extra `hari_runner` part with `provider`, `jobId`, `warnings` and `steps`. There is no `usage`, because the tools do not all report it. Only chat completions exist: no embeddings, and no Responses API.
 

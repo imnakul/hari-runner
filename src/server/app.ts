@@ -13,7 +13,9 @@ import { retryAfter, STATUS_BY_CODE, type ErrorStatus } from "./errors.js";
 import { createOpenAiRoutes } from "./openai.js";
 import { toOrigin } from "./origins.js";
 
-const MAX_BODY_BYTES = 1024 * 1024;
+const MEGABYTE = 1024 * 1024;
+/** Room for 20 MB of attachments, which base64 makes a third larger, and the text. */
+const MAX_BODY_BYTES = 30 * MEGABYTE;
 const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
 const listQuerySchema = z.object({
@@ -69,7 +71,7 @@ export function createApp({ engine, token, allowedOrigins, logger }: AppOptions)
       const tooLarge = error.status === 413;
       return errorResponse(context, tooLarge ? 413 : 400, {
         code: "invalid_request",
-        message: tooLarge ? "The request is larger than 1 MB." : error.message,
+        message: tooLarge ? `The request is larger than ${MAX_BODY_BYTES / MEGABYTE} MB.` : error.message,
       });
     }
     if (!(error instanceof RunnerError)) {

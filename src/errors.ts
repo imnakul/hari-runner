@@ -65,7 +65,9 @@ export class RunnerError extends Error {
 }
 
 export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  // Some libraries report errors as plain objects.
+  if (typeof error === "object" && error !== null && "message" in error && typeof error.message === "string") return error.message;
+  return String(error);
 }
 
 /** Wrap anything unexpected so callers only ever deal with {@link RunnerError}. */

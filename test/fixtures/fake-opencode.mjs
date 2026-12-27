@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Stands in for OpenCode: prints what the real 1.19 prints for `run --format json`.
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 
 const args = process.argv.slice(2);
 const mode = process.env.FAKE_MODE;
@@ -9,12 +9,14 @@ const print = (type, body) => { console.log(JSON.stringify({ type, sessionID: "s
 
 if (args[0] === "--version") console.log("1.19.6");
 else if (args[0] === "auth") console.log(mode === "free" ? "0 credentials" : "2 credentials");
+else if (args.includes("--verbose")) console.log(["x/eyes", "x/blind"].map((id) => `${id}\n${JSON.stringify({ capabilities: { input: { image: id === "x/eyes" } } }, null, 2)}`).join("\n"));
 else if (args[0] === "models") { if (mode !== "signed-out") console.log("opencode/some-free\nanthropic/some-model"); }
 else if (args[0] === "session") log({ deleted: args[2] });
 else {
   let prompt = "";
   for await (const chunk of process.stdin) prompt += chunk;
-  log({ args, prompt, cwd: process.cwd(), config: JSON.parse(process.env.OPENCODE_CONFIG_CONTENT), key: process.env.OPENAI_API_KEY ?? null });
+  const files = args.flatMap((arg, index) => (arg === "--file" ? [readFileSync(args[index + 1], "base64")] : []));
+  log({ args, files, prompt, cwd: process.cwd(), config: JSON.parse(process.env.OPENCODE_CONFIG_CONTENT), key: process.env.OPENAI_API_KEY ?? null });
   print("step_start", { part: { type: "step-start" } });
   if (mode === "limit") {
     console.error('timestamp=2026-12-27T11:13:41Z level=ERROR message="stream error" providerID=x error.error="AI_APICallError: Rate limit exceeded"');

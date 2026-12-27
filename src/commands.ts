@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { spawn } from "cross-spawn";
@@ -21,6 +22,7 @@ Run your AI subscription anywhere: in your scripts, apps or own product. No API 
   hari-runner doctor [--test]    Check everything. --test sends one short prompt to each provider
   hari-runner start              Start the runner. Keep it open while jobs should run
   hari-runner ask "<prompt>"     Try a prompt. Options: --provider <id> --model <name> --folder <folder>
+                                 --file <file> (an image or document, can be repeated)
   hari-runner token              Print the token your app needs
 
 More providers
@@ -47,6 +49,7 @@ export async function main(argv: string[]): Promise<number> {
         provider: { type: "string", short: "p" },
         model: { type: "string", short: "m" },
         folder: { type: "string" },
+        file: { type: "string", short: "f", multiple: true },
         url: { type: "string" },
         command: { type: "string" },
         "no-key": { type: "boolean" },
@@ -194,7 +197,7 @@ async function start(): Promise<number> {
   return 0;
 }
 
-type AskOptions = { provider?: string | undefined; model?: string | undefined; folder?: string | undefined };
+type AskOptions = { provider?: string | undefined; model?: string | undefined; folder?: string | undefined; file?: string[] | undefined };
 
 async function ask(prompt: string | undefined, options: AskOptions): Promise<number> {
   if (prompt === undefined) {
@@ -205,6 +208,7 @@ async function ask(prompt: string | undefined, options: AskOptions): Promise<num
     prompt,
     ...(options.provider === undefined ? {} : { provider: options.provider }),
     ...(options.model === undefined ? {} : { model: options.model }),
+    ...(options.file === undefined ? {} : { attachments: options.file.map((file) => ({ name: path.basename(file), data: readFileSync(file, "base64") })) }),
   };
   const client = connect();
   const result =
