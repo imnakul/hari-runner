@@ -19,6 +19,9 @@ else {
   if (mode === "limit") {
     console.error('timestamp=2026-12-27T11:13:41Z level=ERROR message="stream error" providerID=x error.error="AI_APICallError: Rate limit exceeded"');
     setInterval(() => undefined, 1_000);
+  } else if (mode === "crash" || mode === "too-old") {
+    if (mode === "too-old") console.error("Unknown argument: pure");
+    process.exitCode = 1;
   } else if (mode === "bad-model") {
     console.error('level=ERROR message=failed error="ProviderModelNotFoundError: Model not found: nope/zzz."');
     print("error", { error: { name: "UnknownError", data: { message: "Unexpected server error" } } });

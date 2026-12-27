@@ -58,6 +58,17 @@ describe("OpenCode", () => {
     expect(z.object({ cwd: z.string() }).parse(entries[0]).cwd).toBe(agentFolder);
   });
 
+  it("counts a crash of an agent as a step, but not a version that is too old", async () => {
+    const stepsAfter = async (mode: string): Promise<string[]> => {
+      setEnv({ FAKE_MODE: mode });
+      const steps: string[] = [];
+      await openCode().generate({ prompt: "Fix it", agentFolder: tempFolder() }, signal(), (step) => steps.push(step)).catch(() => undefined);
+      return steps;
+    };
+    expect(await stepsAfter("crash")).toHaveLength(1);
+    expect(await stepsAfter("too-old")).toEqual([]);
+  });
+
   it("shows sign-in, and warns when only the free models work", async () => {
     expect(await openCode().check()).toMatchObject({ installed: true, version: "1.19.6", login: "signed-in", auth: "own" });
     setEnv({ FAKE_MODE: "free" });
