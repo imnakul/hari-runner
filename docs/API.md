@@ -1,5 +1,7 @@
 # hari-runner API
 
+Everything here runs on the AI plan you already pay for, not on a paid API. New here? Start with the [README](../README.md).
+
 Address: `http://127.0.0.1:4777`. Send and receive JSON. Every request except `/v1/health` needs this header:
 
 ```

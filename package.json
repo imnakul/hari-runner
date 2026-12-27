@@ -1,7 +1,7 @@
 {
   "name": "hari-runner",
   "version": "0.1.0",
-  "description": "Use the AI subscription you already pay for in any app you build. No API key, no extra API cost.",
+  "description": "Run your AI subscription anywhere: in your scripts, apps or own product. No API key, no extra API cost.",
   "keywords": [
     "ai-subscription",
     "claude",
