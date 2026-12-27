@@ -87,7 +87,9 @@ describe("an added ACP agent", () => {
     const fixture = path.join(import.meta.dirname, "fixtures", "fake-agent.mjs");
     const provider = new AcpProvider("mine", { type: "acp", enabled: true, command: [process.execPath, fixture] });
     expect(await provider.check()).toMatchObject({ installed: true, login: "unknown" });
-    expect((await provider.generate({ prompt: "Write about chai" }, signal(), noSteps)).text).toContain("Write about chai");
+    // The first start of an agent can take over 10 seconds on a busy Windows computer.
+    const patient = AbortSignal.timeout(25_000);
+    expect((await provider.generate({ prompt: "Write about chai" }, patient, noSteps)).text).toContain("Write about chai");
     const missing = new AcpProvider("mine", { type: "acp", enabled: true, command: ["no-such-program-here"] });
     await expect(missing.generate({ prompt: "hi" }, signal(), noSteps)).rejects.toMatchObject({ code: "not_installed" });
   });
