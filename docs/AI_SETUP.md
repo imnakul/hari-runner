@@ -1,6 +1,6 @@
 # Setup guide for AI agents
 
-You are setting up hari-runner on the user's own computer. It is a local program that lets their apps use their own Claude, Codex, Antigravity, OpenCode or Command Code plan without API keys. Background is in [../README.md](../README.md).
+You are setting up hari-runner on the user's own computer. It is a local program that lets their apps use their own Claude, Codex, Antigravity, OpenCode or Command Code plan, with no API key and no extra API cost. Background is in [../README.md](../README.md).
 
 ## Rules
 

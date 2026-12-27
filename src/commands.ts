@@ -14,7 +14,7 @@ import { VERSION } from "./version.js";
 const TEST_TIMEOUT_MS = 120_000;
 
 const HELP = `hari-runner ${VERSION}
-Use the AI subscription you already pay for in any app you build. No API key, no extra API cost.
+Run your AI subscription anywhere: in your scripts, apps or own product. No API key, no extra API cost.
 
   hari-runner setup              Create the config and check your providers
   hari-runner login <provider>   Sign in with the provider's own login page, or save an API key

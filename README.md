@@ -1,14 +1,23 @@
 # hari-runner
 
-**Use the AI subscription you already pay for in any app you build. No API key, no extra API cost.**
+[![CI](https://github.com/imnakul/hari-runner/actions/workflows/ci.yml/badge.svg)](https://github.com/imnakul/hari-runner/actions/workflows/ci.yml)
+[![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
+![Node.js 22.13 or newer](https://img.shields.io/badge/node-%3E%3D22.13-339933)
+![OpenAI-compatible](https://img.shields.io/badge/API-OpenAI--compatible-black)
+
+**Run your AI subscription anywhere: in your scripts, your apps, your own product. It uses the same plan you already pay for, so there is no API key and no extra API cost.**
 
 Works with Claude, Codex (ChatGPT), Antigravity, OpenCode and Command Code plans. You can also [add any other provider](#add-any-other-provider), such as OpenRouter or Ollama.
 
-hari-runner is a small program on your computer. Your app sends it a prompt, now or on a schedule. It runs the provider's own official tool, signed in as you, and hands back text or JSON. If you allow it, the AI can also work as a [full agent](#full-agent-mode) in a folder. If your computer was asleep, your plan hit its limit, or you were signed out, it waits and tries again.
+[Set up](#set-up) · [Let your Claude set it up](#or-let-your-claude-set-it-up) · [Use it from your app](#use-it-from-your-app) · [Full agent mode](#full-agent-mode) · [Is it safe?](#is-it-safe) · [API](docs/API.md)
+
+## How it works
 
 ```
 your app  →  hari-runner (your computer)  →  Claude Code / Codex / OpenCode / ...  →  your plan
 ```
+
+hari-runner is a small program on your computer. Your app sends it a prompt, now or on a schedule. It runs the provider's own official tool, signed in as you, and hands back text or JSON. If your computer was asleep, your plan hit its limit, or you were signed out, it waits and tries again.
 
 ## Why use it
 
@@ -17,11 +26,18 @@ your app  →  hari-runner (your computer)  →  Claude Code / Codex / OpenCode 
 - **Plug it into your product.** Connect it over HTTP, with the TypeScript client, or by changing the base URL in an app made for OpenAI.
 - **Never pay by surprise.** In the default plan mode, API keys on your computer are ignored, and a job that would be billed to one is stopped.
 
-Your plan's normal limits and rules still apply. See [Good to know](#good-to-know). API services that you add yourself, such as OpenRouter with a paid model, charge as usual.
+### What you can build
+
+- A post scheduler that writes your captions every morning
+- An "Improve this text" button in your own app
+- A nightly [agent](#full-agent-mode) that fixes failing tests in your project
+- Chat apps and scripts made for OpenAI, now running on your Claude or ChatGPT plan
+
+Your plan's normal limits and rules still apply. If you build something for other people, each of them uses their own plan on their own computer. See [Good to know](#good-to-know). API services that you add yourself, such as OpenRouter with a paid model, charge as usual.
 
 ## Set up
 
-You need [Node.js](https://nodejs.org) 22.13 or newer, and a paid plan with at least one provider.
+You need [Node.js](https://nodejs.org) 22.13 or newer, and a plan with at least one provider below. The commands are the same on Windows, macOS and Linux.
 
 ```bash
 git clone https://github.com/imnakul/hari-runner.git
@@ -65,7 +81,8 @@ hari-runner ask "Write a caption about masala chai"
 Paste this into Claude Code, or any other coding agent, on your own computer:
 
 ```text
-Set up hari-runner on this computer for me. It lets my apps use my own AI plan without API keys.
+Set up hari-runner on this computer for me. It lets my apps use the AI plan I already
+pay for, with no API key and no extra API cost.
 
 1. Clone https://github.com/imnakul/hari-runner unless I already have it.
 2. Read docs/AI_SETUP.md in that folder and follow it step by step.
@@ -135,6 +152,8 @@ curl http://127.0.0.1:4777/v1/generate \
   -d '{"prompt": "Write a caption about masala chai"}'
 ```
 
+On Windows, run this in Git Bash.
+
 ### TypeScript
 
 Add it to your app with `npm install /path/to/hari-runner`, then:
@@ -187,6 +206,8 @@ Normally the AI can only write text. In full agent mode it can also read and cha
 hari-runner allow ~/projects/my-site
 hari-runner ask "Fix the failing test" --folder ~/projects/my-site
 ```
+
+On Windows, write the full path, such as `C:\projects\my-site`. If hari-runner was already running, restart it after `allow`.
 
 From your app, add `agentFolder` to any request, job or schedule:
 
@@ -254,7 +275,8 @@ It works with Claude, Codex, Antigravity, OpenCode, Command Code and added codin
 - Unless you use [full agent mode](#full-agent-mode), jobs can only write text. The AI cannot open your files, run commands or browse the web. If it tries to use any tool, the job is stopped.
 - Your settings, token, keys, prompts and answers stay in `~/.hari-runner`, readable only by your user account on macOS and Linux.
 
-The tool lock differs a little by provider:
+<details>
+<summary>How tools are blocked for each provider</summary>
 
 - **Claude:** every tool is switched off, and the job stops if any appears.
 - **Codex:** shell, web and image tools are off. Newer models still see a file-edit tool, but Codex's read-only sandbox blocks it. Our tests check this with the real Codex.
@@ -263,6 +285,8 @@ The tool lock differs a little by provider:
 - **Command Code:** every tool is denied through its own rules, and the job stops at the first tool call it reports.
 - **Added services:** they only ever get text, and have no tools here.
 - **Added coding agents:** same as Antigravity, but without a sandbox. Do not give them text from strangers. They also see the API keys set on your computer, so check in their own settings which account they use.
+
+</details>
 
 ## Good to know
 
