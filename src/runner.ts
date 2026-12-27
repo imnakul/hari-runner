@@ -1,6 +1,6 @@
 import type { AddressInfo } from "node:net";
 import { serve } from "@hono/node-server";
-import { ensureHome, initialise, runnerPaths } from "./config.js";
+import { initialise, runnerPaths } from "./config.js";
 import { JobEngine } from "./jobs/engine.js";
 import { JobStore } from "./jobs/store.js";
 import { consoleLogger, type Logger } from "./logger.js";
@@ -32,7 +32,6 @@ export type Runner = {
  */
 export async function startRunner(options: RunnerOptions = {}): Promise<Runner> {
   const paths = runnerPaths(options.home);
-  ensureHome(paths);
   const { config, token } = initialise(paths);
   const logger = options.logger ?? consoleLogger;
   const store = new JobStore(paths.database);

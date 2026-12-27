@@ -19,6 +19,7 @@ function prompt(id, text) {
       return;
     case "tool":
       update({ sessionUpdate: "tool_call", toolCallId: "t1", title: "rm -rf /", kind: "execute", status: "pending" });
+      update({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed" });
       say("done");
       setTimeout(end, 200);
       return;

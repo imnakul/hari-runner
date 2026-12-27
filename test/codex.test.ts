@@ -10,9 +10,10 @@ import { gunzipSync, zstdDecompressSync } from "node:zlib";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { z } from "zod";
 import { CodexOutputReader, readResetTime } from "../src/providers/codex/protocol.js";
-import { buildCodexArgs, CodexProvider } from "../src/providers/codex/provider.js";
+import { buildCodexAgentArgs, buildCodexArgs, CodexProvider } from "../src/providers/codex/provider.js";
 import { runProcess, type RunOutcome } from "../src/providers/process.js";
-import { setEnv, tempFolder } from "./helpers.js";
+import type { StepListener } from "../src/providers/types.js";
+import { noSteps, setEnv, tempFolder } from "./helpers.js";
 
 const CODEX = path.join(path.dirname(createRequire(import.meta.url).resolve("@openai/codex/package.json")), "bin", "codex.js");
 const BARE_ARGS = ["exec", "--json", "--skip-git-repo-check", "-"];
@@ -116,10 +117,10 @@ async function lab(reply?: { item: object } | { status: number; body: object }):
 }
 
 /** What the runner makes of a run: the answer, or the error it would report. */
-async function outcomeOf(codex: Lab): Promise<unknown> {
-  const reader = new CodexOutputReader();
+async function outcomeOf(codex: Lab, args = buildCodexArgs(), onStep?: StepListener): Promise<unknown> {
+  const reader = new CodexOutputReader(onStep);
   const problems: unknown[] = [];
-  const { exitCode, stderr } = await codex.run(buildCodexArgs(), (line) => {
+  const { exitCode, stderr } = await codex.run(args, (line) => {
     const problem = reader.read(line);
     if (problem) problems.push(problem);
   });
@@ -183,12 +184,24 @@ describe("the real Codex, locked by hari-runner", () => {
   });
 });
 
+describe("the real Codex as a full agent", () => {
+  it("runs a command, reports it once, and answers", async () => {
+    const target = path.join(tempFolder(), "made-by-agent");
+    const code = `await tools.exec_command(${JSON.stringify({ cmd: `mkdir "${target}"` })})`;
+    const codex = await lab({ item: { type: "custom_tool_call", name: "exec", namespace: "functions", input: code } });
+    const steps: string[] = [];
+    expect(await outcomeOf(codex, buildCodexAgentArgs(), (step) => steps.push(step))).toEqual({ text: "Hi", warnings: [] });
+    expect(existsSync(target)).toBe(true);
+    expect(steps.filter((step) => step.includes("made-by-agent"))).toHaveLength(1);
+  });
+});
+
 describe("Codex sign-in", () => {
   it("asks for sign-in when there is none", async () => {
     setEnv({ CODEX_HOME: tempFolder(), OPENAI_API_KEY: "test-key" });
     const provider = new CodexProvider({ enabled: true, auth: "plan" }, tempFolder());
     expect(await provider.check()).toMatchObject({ installed: true, login: "signed-out" });
-    await expect(provider.generate({ prompt: "hi" }, new AbortController().signal)).rejects.toMatchObject({ code: "login_required" });
+    await expect(provider.generate({ prompt: "hi" }, new AbortController().signal, noSteps)).rejects.toMatchObject({ code: "login_required" });
   });
 
   it("refuses to bill a saved API key in plan mode", async () => {
@@ -204,7 +217,7 @@ describe("Codex sign-in", () => {
     });
     expect(saved.exitCode).toBe(0);
     const provider = new CodexProvider({ enabled: true, auth: "plan" }, tempFolder());
-    await expect(provider.generate({ prompt: "hi" }, new AbortController().signal)).rejects.toMatchObject({ code: "billing_mismatch" });
+    await expect(provider.generate({ prompt: "hi" }, new AbortController().signal, noSteps)).rejects.toMatchObject({ code: "billing_mismatch" });
   });
 });
 

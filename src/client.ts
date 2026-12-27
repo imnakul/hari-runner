@@ -16,12 +16,15 @@ import {
 
 export type { GenerateRequest, GenerateResult, Job, JobRequest, JobStatus, ProviderStatus, Schedule, ScheduleRequest };
 
+const POLL_MS = 1_000;
+
 const errorBodySchema = z.object({
   error: z.object({
     code: z.string(),
     message: z.string(),
     provider: z.string().optional(),
     resetAt: z.string().optional(),
+    steps: z.array(z.string()).optional(),
   }),
 });
 
@@ -33,14 +36,27 @@ export class HariRunnerError extends Error {
   readonly status: number;
   readonly provider: string | undefined;
   readonly resetAt: string | undefined;
+  /** What an agent had already done, when `code` is `agent_stopped`. */
+  readonly steps: string[] | undefined;
 
-  constructor(message: string, details: { code: string; status: number; provider?: string | undefined; resetAt?: string | undefined; cause?: unknown }) {
+  constructor(
+    message: string,
+    details: {
+      code: string;
+      status: number;
+      provider?: string | undefined;
+      resetAt?: string | undefined;
+      steps?: string[] | undefined;
+      cause?: unknown;
+    },
+  ) {
     super(message, { cause: details.cause });
     this.name = "HariRunnerError";
     this.code = details.code;
     this.status = details.status;
     this.provider = details.provider;
     this.resetAt = details.resetAt;
+    this.steps = details.steps;
   }
 }
 
@@ -55,6 +71,8 @@ export type HariRunnerClient = {
   generate: (request: GenerateRequest, signal?: AbortSignal) => Promise<GenerateResult & { jobId: string }>;
   createJob: (request: JobRequest) => Promise<Job>;
   getJob: (id: string) => Promise<Job>;
+  /** Check a job every second until it has succeeded, failed, been missed or been cancelled. */
+  waitForJob: (id: string, signal?: AbortSignal) => Promise<Job>;
   listJobs: (filter?: { status?: JobStatus; limit?: number }) => Promise<Job[]>;
   cancelJob: (id: string) => Promise<Job>;
   retryJob: (id: string) => Promise<Job>;
@@ -96,10 +114,20 @@ export function createClient({ token, url = "http://127.0.0.1:4777" }: ClientOpt
 
   const byId = (group: string, id: string, action = ""): string => `/v1/${group}/${encodeURIComponent(id)}${action}`;
 
+  const getJob = (id: string): Promise<Job> => call(jobSchema, "GET", byId("jobs", id));
+
   return {
     generate: (request, signal) => call(generateResultSchema.extend({ jobId: z.string() }), "POST", "/v1/generate", request, signal),
     createJob: (request) => call(jobSchema, "POST", "/v1/jobs", request),
-    getJob: (id) => call(jobSchema, "GET", byId("jobs", id)),
+    getJob,
+    waitForJob: async (id, signal) => {
+      for (;;) {
+        const job = await getJob(id);
+        if (job.status !== "queued" && job.status !== "running") return job;
+        signal?.throwIfAborted();
+        await new Promise((resolve) => { setTimeout(resolve, POLL_MS); });
+      }
+    },
     listJobs: async (filter = {}) => {
       const query = new URLSearchParams();
       if (filter.status !== undefined) query.set("status", filter.status);

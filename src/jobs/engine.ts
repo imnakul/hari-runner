@@ -14,6 +14,7 @@ import {
   type ScheduleRequest,
 } from "../schemas.js";
 import { assertValidCron, latestDueRun, nextRun } from "./cron.js";
+import { contains, resolveAgentFolder } from "./folders.js";
 import { assertValidSchema, parseStructured } from "./output.js";
 import { toJob, toSchedule, type JobStore, type NewJob, type StoredJob } from "./store.js";
 
@@ -22,6 +23,8 @@ const DAY = 24 * 60 * MINUTE;
 
 const TICK_MS = 1_000;
 const DEFAULT_TIMEOUT_SECONDS = 180;
+const DEFAULT_AGENT_TIMEOUT_SECONDS = 30 * 60;
+const MAX_STEPS = 500;
 const DEFAULT_USEFUL_MINUTES = 24 * 60;
 const DIRECT_REQUEST_QUEUE_MS = 10 * MINUTE;
 const MAX_ATTEMPTS = 3;
@@ -39,11 +42,13 @@ const DUE_BATCH = 50;
 const RETRYABLE = new Set<RunnerError["code"]>(["provider_error", "timeout", "invalid_output"]);
 /** This provider cannot do the job, but an allowed fallback might. */
 const PROVIDER_CANNOT = new Set<RunnerError["code"]>(["not_installed", "billing_mismatch", "model_unavailable", "tool_blocked"]);
+/** The runner ended the run, so the provider had no chance to say how far it got. */
+const CUT_OFF = new Set<RunnerError["code"]>(["timeout", "cancelled"]);
 const FINISHED = new Set<JobStatus>(["succeeded", "failed", "missed", "cancelled"]);
 
 type Hold = { reason: "limit" | "login"; until: number };
 
-type RunningJob = { provider: string; controller: AbortController; done: Promise<void> };
+type RunningJob = { provider: string; folder: string | undefined; controller: AbortController; done: Promise<void> };
 
 export type EngineOptions = {
   store: JobStore;
@@ -55,12 +60,24 @@ export type EngineOptions = {
   retryDelaysMs?: readonly number[];
 };
 
+const overlap = (one: string, other: string): boolean => contains(one, other) || contains(other, one);
+
+/** An agent that stopped part-way. Doing the work twice could do harm, so a person decides what happens next. */
+function agentStopped(cause: RunnerError, steps: readonly string[]): RunnerError {
+  return new RunnerError(
+    "agent_stopped",
+    `The agent stopped before it finished, and may already have changed things, so it was not started again. Reason: ${cause.message} Check the folder, then retry the job if you want to.`,
+    { steps, cause, ...(cause.resetAt === undefined ? {} : { resetAt: cause.resetAt }) },
+  );
+}
+
 /**
  * Decides when each job runs, on which provider, and what happens when it fails.
  *
  * - Every job has a "useful until" time. Past that it is marked missed, whatever held it up.
  * - A plan limit or a missing login holds the provider, not just the one job.
  * - Another provider is used only if the request or the config lists it as a fallback.
+ * - Text jobs are safe to repeat. An agent job is repeated only while it cannot have changed anything yet.
  */
 export class JobEngine {
   private readonly store: JobStore;
@@ -87,6 +104,13 @@ export class JobEngine {
 
   start(): void {
     const now = this.now();
+    for (const job of this.store.interruptedJobs()) {
+      if (job.request.agentFolder === undefined) continue;
+      this.store.finish(job.id, now, {
+        status: "failed",
+        error: agentStopped(new RunnerError("cancelled", "hari-runner closed unexpectedly."), []).toDetails(),
+      });
+    }
     const recovered = this.store.recoverInterrupted(now);
     if (recovered > 0) this.logger.info("restarting interrupted jobs", { count: recovered });
     for (const id of this.store.abandonedJobIds()) {
@@ -162,6 +186,7 @@ export class JobEngine {
     throw new RunnerError(error?.code ?? "provider_error", error?.message ?? "The job did not finish.", {
       ...(error?.provider === undefined ? {} : { provider: error.provider }),
       ...(error?.resetAt === undefined ? {} : { resetAt: new Date(error.resetAt) }),
+      ...(error?.steps === undefined ? {} : { steps: error.steps }),
     });
   }
 
@@ -242,6 +267,11 @@ export class JobEngine {
     return this.store.deleteSchedule(id);
   }
 
+  /** The providers that are switched on. */
+  listProviderIds(): string[] {
+    return [...this.providers.keys()];
+  }
+
   async checkProviders(): Promise<ProviderStatus[]> {
     return Promise.all(
       [...this.providers.values()].map(async (provider) => {
@@ -297,7 +327,9 @@ export class JobEngine {
   }
 
   private providersFor(request: GenerateRequest): string[] {
-    return [...new Set([request.provider ?? this.config.defaultProvider, ...(request.fallback ?? this.config.fallback)])];
+    // The config's fallback list is for every job, so leave out the ones that cannot do this kind.
+    const usual = this.config.fallback.filter((id) => request.agentFolder === undefined || this.providers.get(id)?.supportsAgent === true);
+    return [...new Set([request.provider ?? this.config.defaultProvider, ...(request.fallback ?? usual)])];
   }
 
   private assertRunnable(request: GenerateRequest): void {
@@ -305,6 +337,11 @@ export class JobEngine {
     if (unknown.length > 0) {
       const known = [...this.providers.keys()].join(", ") || "none";
       throw new RunnerError("invalid_request", `Unknown or switched-off provider: ${unknown.join(", ")}. Available: ${known}.`);
+    }
+    if (request.agentFolder !== undefined) {
+      const textOnly = this.providersFor(request).filter((id) => this.providers.get(id)?.supportsAgent === false);
+      if (textOnly.length > 0) throw new RunnerError("invalid_request", `${textOnly.join(", ")} can only write text, so it cannot be used with agentFolder.`);
+      resolveAgentFolder(request.agentFolder, this.config.agentFolders);
     }
     if (request.schema) assertValidSchema(request.schema);
   }
@@ -399,7 +436,18 @@ export class JobEngine {
     }
     const busy = [...this.running.values()].some((other) => other.provider === provider);
     // Being busy is not a reason to switch provider. The job simply waits its turn.
-    if (!busy) this.run(job, provider);
+    if (busy) return;
+    let folder: string | undefined;
+    try {
+      // Checked again here, because the folder may have changed since the job was created.
+      folder = job.request.agentFolder === undefined ? undefined : resolveAgentFolder(job.request.agentFolder, this.config.agentFolders);
+    } catch (error) {
+      this.finish(job, { status: "failed", error: toRunnerError(error).toDetails() });
+      return;
+    }
+    // Two agents in one folder would overwrite each other's work.
+    const folderBusy = folder !== undefined && [...this.running.values()].some((other) => other.folder !== undefined && overlap(other.folder, folder));
+    if (!folderBusy) this.run(job, provider, folder);
   }
 
   /** Every provider this job may use is on hold. */
@@ -432,17 +480,17 @@ export class JobEngine {
   }
 
   private loginHelp(provider: string): string {
-    const usesKey = Object.entries(this.config.providers).some(([id, { auth }]) => id === provider && auth === "api-key");
+    const usesKey = Object.entries(this.config.providers).some(([id, entry]) => id === provider && "auth" in entry && entry.auth === "api-key");
     return usesKey ? `The API key for ${provider} is missing or was not accepted.` : `Sign-in is needed. Run \`hari-runner login ${provider}\`.`;
   }
 
-  private run(job: StoredJob, providerId: string): void {
+  private run(job: StoredJob, providerId: string, folder: string | undefined): void {
     const provider = this.providers.get(providerId);
     if (provider === undefined) return;
     const controller = new AbortController();
     this.store.markRunning(job.id, this.now());
     this.logger.info("job started", { job: job.id, provider: providerId });
-    const done = this.execute(job, provider, controller)
+    const done = this.execute(job, provider, controller, folder)
       .catch((error: unknown) => {
         this.logger.warn("could not save a job's outcome", { job: job.id, reason: toRunnerError(error).message });
       })
@@ -450,11 +498,13 @@ export class JobEngine {
         this.running.delete(job.id);
         this.pump();
       });
-    this.running.set(job.id, { provider: providerId, controller, done });
+    this.running.set(job.id, { provider: providerId, folder, controller, done });
   }
 
-  private async execute(job: StoredJob, provider: Provider, controller: AbortController): Promise<void> {
-    const { prompt, system, model, schema, timeoutSeconds = DEFAULT_TIMEOUT_SECONDS } = job.request;
+  private async execute(job: StoredJob, provider: Provider, controller: AbortController, folder: string | undefined): Promise<void> {
+    const isAgent = folder !== undefined;
+    const { prompt, system, model, schema, timeoutSeconds = isAgent ? DEFAULT_AGENT_TIMEOUT_SECONDS : DEFAULT_TIMEOUT_SECONDS } = job.request;
+    const steps: string[] = [];
     const timeout = setTimeout(() => {
       controller.abort(new RunnerError("timeout", `No answer after ${timeoutSeconds} seconds.`, { provider: provider.id }));
     }, timeoutSeconds * 1_000);
@@ -467,8 +517,12 @@ export class JobEngine {
           ...(system === undefined ? {} : { system }),
           ...(model === undefined || !isMain ? {} : { model }),
           ...(schema === undefined ? {} : { schema }),
+          ...(isAgent ? { agentFolder: folder } : {}),
         },
         controller.signal,
+        (step) => {
+          if (steps.length < MAX_STEPS) steps.push(step);
+        },
       );
       const json = schema === undefined ? undefined : parseStructured(schema, output);
       if (this.isCancelled(job.id)) return;
@@ -480,11 +534,12 @@ export class JobEngine {
           provider: provider.id,
           ...(output.model === undefined ? {} : { model: output.model }),
           warnings: output.warnings,
+          ...(isAgent ? { steps } : {}),
         },
       });
       this.logger.info("job succeeded", { job: job.id, provider: provider.id });
     } catch (error) {
-      this.handleFailure(job, provider.id, toRunnerError(error, provider.id));
+      this.handleFailure(job, provider.id, toRunnerError(error, provider.id), steps);
     } finally {
       clearTimeout(timeout);
     }
@@ -494,7 +549,7 @@ export class JobEngine {
     return this.store.getJob(id)?.status === "cancelled";
   }
 
-  private handleFailure(job: StoredJob, provider: string, error: RunnerError): void {
+  private handleFailure(job: StoredJob, provider: string, error: RunnerError, steps: readonly string[]): void {
     if (this.isCancelled(job.id)) return;
     const now = this.now();
     const details = { ...error.toDetails(), provider };
@@ -507,6 +562,15 @@ export class JobEngine {
         error: details,
       });
     };
+
+    // Not every tool reports a step before it has finished, so after a cut-off an agent may have started.
+    const mayHaveActed = job.request.agentFolder !== undefined && (steps.length > 0 || CUT_OFF.has(error.code));
+    if (mayHaveActed) {
+      this.logger.warn("agent stopped", { job: job.id, provider, code: error.code, steps: steps.length });
+      if (error.code === "limit_reached") this.holdForLimit(provider, now, error.resetAt);
+      this.finish(job, { status: "failed", error: { ...agentStopped(error, steps).toDetails(), provider } });
+      return;
+    }
 
     if (error.code === "cancelled" && this.stopping) {
       this.store.requeue(job.id, { at: now, waitingFor: null, providers: job.providers, attempts: job.attempts, error: null });

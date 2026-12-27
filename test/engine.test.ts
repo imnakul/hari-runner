@@ -258,9 +258,9 @@ describe("other failures", () => {
 
   it("cancels a running job and stops the provider", async () => {
     let stopped = false;
-    const claude = fakeProvider("claude", async (request, signal) => {
+    const claude = fakeProvider("claude", async (request, signal, onStep) => {
       signal.addEventListener("abort", () => { stopped = true; });
-      return hang(request, signal);
+      return hang(request, signal, onStep);
     });
     const { engine, settle } = harness([claude]);
     const { job } = engine.createJob({ prompt: "hi" });

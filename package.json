@@ -1,7 +1,7 @@
 {
   "name": "hari-runner",
   "version": "0.1.0",
-  "description": "Run scheduled AI writing jobs on your own Claude, Codex or Antigravity plan, from any app on your computer.",
+  "description": "Run AI jobs on your own Claude, Codex, Antigravity, OpenCode or Command Code plan, from any app on your computer.",
   "license": "MIT",
   "repository": {
     "type": "git",

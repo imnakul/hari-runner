@@ -9,6 +9,7 @@ export const ERROR_CODES = [
   "billing_mismatch",
   "model_unavailable",
   "tool_blocked",
+  "agent_stopped",
   "refused",
   "invalid_output",
   "timeout",
@@ -26,6 +27,8 @@ export const errorDetailsSchema = z.object({
   provider: z.string().optional(),
   /** When the plan limit resets, if the provider told us. */
   resetAt: z.string().optional(),
+  /** What an agent had already done when it stopped. */
+  steps: z.array(z.string()).optional(),
 });
 
 export type ErrorDetails = z.infer<typeof errorDetailsSchema>;
@@ -35,17 +38,19 @@ export class RunnerError extends Error {
   readonly code: ErrorCode;
   readonly provider: string | undefined;
   readonly resetAt: Date | undefined;
+  readonly steps: readonly string[] | undefined;
 
   constructor(
     code: ErrorCode,
     message: string,
-    details: { provider?: string; resetAt?: Date; cause?: unknown } = {},
+    details: { provider?: string; resetAt?: Date; steps?: readonly string[]; cause?: unknown } = {},
   ) {
     super(message, { cause: details.cause });
     this.name = "RunnerError";
     this.code = code;
     this.provider = details.provider;
     this.resetAt = details.resetAt;
+    this.steps = details.steps;
   }
 
   toDetails(): ErrorDetails {
@@ -54,6 +59,7 @@ export class RunnerError extends Error {
       message: this.message,
       ...(this.provider === undefined ? {} : { provider: this.provider }),
       ...(this.resetAt === undefined ? {} : { resetAt: this.resetAt.toISOString() }),
+      ...(this.steps === undefined ? {} : { steps: [...this.steps] }),
     };
   }
 }

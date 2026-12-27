@@ -3,12 +3,20 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import type { ProviderConfig } from "../../config.js";
 import { RunnerError } from "../../errors.js";
-import { createWorkFolder, environmentWithout, findExecutable, presentVariables, runProcess } from "../process.js";
+import {
+  createWorkFolder,
+  environmentWithout,
+  findExecutable,
+  presentVariables,
+  queryProgram,
+  runWithReader,
+  versionIn,
+  type QueryResult,
+} from "../process.js";
 import { composePrompt } from "../prompt.js";
-import type { LoginCommand, Provider, ProviderCheck, ProviderOutput, ProviderRequest } from "../types.js";
+import type { LoginCommand, Provider, ProviderCheck, ProviderOutput, ProviderRequest, StepListener } from "../types.js";
 import { CodexOutputReader } from "./protocol.js";
 
-const CHECK_TIMEOUT_MS = 20_000;
 const API_KEY_VARIABLES = ["CODEX_API_KEY", "OPENAI_API_KEY"] as const;
 const PLAN_BLOCKED_VARIABLES = [...API_KEY_VARIABLES, "CODEX_ACCESS_TOKEN", "OPENAI_BASE_URL"] as const;
 const INSTALL_HELP = "Run `npm install` again in the hari-runner folder without `--omit=optional`, or install the Codex CLI yourself.";
@@ -37,7 +45,7 @@ const DISABLED_FEATURES = [
  * This uses Codex's own `exec` mode and not its ACP adapter. The adapter asks a second model to
  * name every chat, and that request keeps shell access whatever the config says. `exec` can also
  * ignore the user's config and MCP servers, and it leaves nothing in the user's Codex history.
- * `test/codex-tools.test.ts` attacks the real Codex to check the lock.
+ * `test/codex.test.ts` attacks the real Codex to check the lock.
  */
 export function buildCodexArgs(model?: string): string[] {
   return [
@@ -59,29 +67,48 @@ export function buildCodexArgs(model?: string): string[] {
   ];
 }
 
+/**
+ * Arguments for full agent mode. Nobody is there to answer permission questions, so all are allowed.
+ * The user's own config and MCP servers apply, but requests always go to OpenAI, so to the chosen plan or key.
+ */
+export function buildCodexAgentArgs(model?: string): string[] {
+  return [
+    "exec",
+    "--json",
+    "--ephemeral",
+    "--skip-git-repo-check",
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--config", 'model_provider="openai"',
+    ...(model === undefined ? [] : ["--model", model]),
+    "-",
+  ];
+}
+
 type Command = { file: string; args: string[] };
 
 /** Runs OpenAI's official Codex CLI, which is installed together with hari-runner. */
 export class CodexProvider implements Provider {
   readonly id = "codex";
   readonly label = "Codex";
+  readonly supportsAgent = true;
+  readonly model: string | undefined;
   private readonly config: ProviderConfig;
   private readonly apiKeyHome: string;
 
   /** `home` is the runner's own data folder. */
   constructor(config: ProviderConfig, home: string) {
     this.config = config;
+    this.model = config.model;
     // Key mode gets its own Codex folder, so it can neither use nor replace the saved ChatGPT login.
     this.apiKeyHome = path.join(home, "codex-api-key");
   }
 
   async check(): Promise<ProviderCheck> {
-    const base = { id: this.id, label: this.label, auth: this.config.auth };
+    const base = { id: this.id, label: this.label, auth: this.config.auth, agent: this.supportsAgent };
     const codex = this.findCodex();
     if (codex === undefined) return { ...base, installed: false, login: "unknown", help: INSTALL_HELP, warnings: [] };
     const [version, login] = await Promise.all([this.query(codex, ["--version"]), this.query(codex, ["login", "status"])]);
-    const number = /\d+\.\d+\.\d+/.exec(version.output)?.[0];
-    const shared = { ...base, installed: true, ...(number === undefined ? {} : { version: number }) };
+    const shared = { ...base, installed: true, ...versionIn(version.output) };
 
     if (this.config.auth === "api-key") {
       const hasKey = presentVariables(API_KEY_VARIABLES).length > 0;
@@ -105,30 +132,27 @@ export class CodexProvider implements Provider {
     };
   }
 
-  async generate(request: ProviderRequest, signal: AbortSignal): Promise<ProviderOutput> {
+  async generate(request: ProviderRequest, signal: AbortSignal, onStep: StepListener): Promise<ProviderOutput> {
     const codex = this.findCodex();
     if (codex === undefined) throw new RunnerError("not_installed", `Codex was not found. ${INSTALL_HELP}`, { provider: this.id });
     if (this.config.auth === "plan") await this.assertPlanLogin(codex);
     signal.throwIfAborted();
 
-    const model = request.model ?? this.config.model;
+    const model = request.model ?? this.model;
+    const isAgent = request.agentFolder !== undefined;
     const folder = createWorkFolder();
-    const stop = new AbortController();
-    const reader = new CodexOutputReader();
     try {
-      const outcome = await runProcess({
-        file: codex.file,
-        args: [...codex.args, ...buildCodexArgs(model)],
-        env: this.environment(),
-        cwd: folder.dir,
-        stdin: composePrompt(request),
-        signal: AbortSignal.any([signal, stop.signal]),
-        onLine: (line) => {
-          const problem = reader.read(line);
-          if (problem) stop.abort(problem);
+      const output = await runWithReader(
+        {
+          file: codex.file,
+          args: [...codex.args, ...(isAgent ? buildCodexAgentArgs(model) : buildCodexArgs(model))],
+          env: this.environment(),
+          cwd: request.agentFolder ?? folder.dir,
+          stdin: composePrompt(request),
+          signal,
         },
-      });
-      const output = reader.finish(outcome.exitCode, outcome.stderr);
+        new CodexOutputReader(isAgent ? onStep : undefined),
+      );
       return model === undefined ? output : { ...output, model };
     } finally {
       folder.remove();
@@ -176,25 +200,11 @@ export class CodexProvider implements Provider {
     return file === undefined ? undefined : { file, args: [] };
   }
 
-  private async query(codex: Command, args: string[]): Promise<{ output: string; exitCode: number | null }> {
-    const folder = createWorkFolder();
-    try {
-      const outcome = await runProcess({
-        file: codex.file,
-        args: [...codex.args, ...args],
-        env: this.environment(),
-        cwd: folder.dir,
-        signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
-      });
-      return { output: `${outcome.stdout}\n${outcome.stderr}`, exitCode: outcome.exitCode };
-    } catch {
-      return { output: "", exitCode: null };
-    } finally {
-      folder.remove();
-    }
+  private query(codex: Command, args: string[]): Promise<QueryResult> {
+    return queryProgram(codex.file, [...codex.args, ...args], this.environment());
   }
 }
 
-function usesApiKey(status: { output: string; exitCode: number | null }): boolean {
+function usesApiKey(status: QueryResult): boolean {
   return status.exitCode === 0 && /api key/i.test(status.output);
 }
