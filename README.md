@@ -1,4 +1,4 @@
-<img src="docs/assets/hari-runner.png" alt="hari-runner" width="360">
+<img src="https://raw.githubusercontent.com/imnakul/hari-runner/main/docs/assets/hari-runner.png" alt="hari-runner" width="360">
 
 *Headless AI Relay Interface*
 
@@ -16,7 +16,7 @@ Works with Claude, Codex (ChatGPT), Antigravity, OpenCode and Command Code plans
 
 ## How it works
 
-![hari-runner running demo](docs/assets/hari-runner.gif)
+![hari-runner running demo](https://raw.githubusercontent.com/imnakul/hari-runner/main/docs/assets/hari-runner.gif)
 
 ```
 your app  →  hari-runner (your computer)  →  Claude Code / Codex / OpenCode / ...  →  your plan

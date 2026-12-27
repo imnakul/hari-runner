@@ -1,4 +1,5 @@
-# Publishes to npm when a GitHub release is published. npm trusts this file by its name, so no token is saved anywhere.
+# Sends a new version to npm when a GitHub release is published. It goes live once the maintainer approves it on npm.
+# npm trusts this file by its name, so no token is saved anywhere. See docs/RELEASING.md.
 name: Publish
 
 on:
@@ -17,11 +18,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
       - name: Check that the release tag matches the version
         run: test "$TAG" = "v$(node -p 'require("./package.json").version')"
         env:
           TAG: ${{ github.event.release.tag_name }}
       - run: npm ci
       - run: npm run check
-      - run: npm publish
+      # Needs npm 11.15 or newer, which not every Node.js 24 includes.
+      - run: npx --yes npm@^11.15.0 stage publish
