@@ -85,7 +85,14 @@ export async function runAcpPrompt(
       cwd,
       ...(request.model === undefined ? {} : { sessionOptions: { model: request.model } }),
     });
-    const turn = runtime.startTurn({ handle, text: composePrompt(request), mode: "prompt", requestId: randomUUID() });
+    const attachments = (request.files ?? []).map(({ type, data }) => ({ mediaType: type, data: data.toString("base64") }));
+    const turn = runtime.startTurn({
+      handle,
+      text: composePrompt(request),
+      ...(attachments.length === 0 ? {} : { attachments }),
+      mode: "prompt",
+      requestId: randomUUID(),
+    });
     const collected = new AnswerCollector();
     const seenTools = new Set<string>();
     for await (const event of turn.events) {

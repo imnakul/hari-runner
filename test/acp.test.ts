@@ -2,16 +2,16 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { RunnerError } from "../src/errors.js";
 import { runAcpPrompt } from "../src/providers/acp/run.js";
-import type { ProviderOutput } from "../src/providers/types.js";
-import { noSteps, setEnv, tempFolder } from "./helpers.js";
+import type { ProviderOutput, ProviderRequest } from "../src/providers/types.js";
+import { noSteps, PNG, setEnv, tempFolder } from "./helpers.js";
 
 const FIXTURE = path.join(import.meta.dirname, "fixtures", "fake-agent.mjs");
 
-function run(mode: string, signal = new AbortController().signal): Promise<ProviderOutput> {
+function run(mode: string, signal = new AbortController().signal, files?: ProviderRequest["files"]): Promise<ProviderOutput> {
   setEnv({ FAKE_MODE: mode });
   return runAcpPrompt(
     { provider: "fake", argv: [process.execPath, FIXTURE], blockedVariables: ["OPENAI_API_KEY"] },
-    { prompt: "Write about chai", system: "Be brief" },
+    { prompt: "Write about chai", system: "Be brief", ...(files === undefined ? {} : { files }) },
     signal,
     noSteps,
   );
@@ -37,6 +37,17 @@ describe("running an ACP agent", () => {
     );
     expect(output.text).toBe("done");
     expect(steps).toEqual(["rm -rf /"]);
+  });
+
+  it("shows images, and says so when the agent cannot see them", async () => {
+    const files = [{ name: "a.png", type: "image/png", data: PNG }];
+    expect((await run("echo", undefined, files)).text).toContain(`[image/png ${PNG.toString("base64")}]`);
+    await expect(run("blind", undefined, files)).rejects.toMatchObject({ code: "invalid_request", message: /cannot look at images/ });
+  });
+
+  it("passes on the agent's own words about a failure", async () => {
+    await expect(run("error-after-text")).rejects.toMatchObject({ message: "Something broke." });
+    await expect(run("limit")).rejects.toMatchObject({ code: "limit_reached" });
   });
 
   it("returns only the last message, without the thinking", async () => {

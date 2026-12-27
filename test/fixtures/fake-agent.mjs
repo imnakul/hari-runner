@@ -13,6 +13,7 @@ function prompt(id, text) {
       say("Something broke.");
       send({ id, error: { code: -32603, message: "Something broke." } });
       return;
+    case "limit": send({ id, error: { code: -32603, message: "Usage limit reached. Try again later." } }); return;
     case "error-as-answer": // Antigravity 1.6: a failure that claims to be a finished answer.
       say("\n⚠ agent executor error: request failed: Error 429, Message: Quota exceeded for this plan., Status: RESOURCE_EXHAUSTED");
       end();
@@ -36,10 +37,10 @@ function prompt(id, text) {
 
 createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method, params } = JSON.parse(line);
-  if (method === "initialize") send({ id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } });
+  if (method === "initialize") send({ id, result: { protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: mode !== "blind" } }, authMethods: [] } });
   else if (method === "session/new") {
     if (mode === "signed-out") send({ id, error: { code: -32000, message: "Authentication required" } });
     else send({ id, result: { sessionId: "s1" } });
-  } else if (method === "session/prompt") prompt(id, params.prompt[0].text);
+  } else if (method === "session/prompt") prompt(id, params.prompt.map((block) => block.text ?? `[${block.mimeType} ${block.data}]`).join(" "));
   else if (id !== undefined) send({ id, result: {} });
 });

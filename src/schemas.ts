@@ -17,6 +17,27 @@ const outputSchemaSchema = z
     `schema must be under ${MAX_SCHEMA_CHARS} characters`,
   );
 
+/** A file to go with the prompt. Its type is recognised from its content. */
+const attachmentInputSchema = z.strictObject({
+  /** Shown to the AI, so that the prompt can refer to it. */
+  name: z.string().trim().min(1).max(200).regex(/^[^\p{Cc}"]+$/u, "contains unsupported characters"),
+  /** The content as base64. A data URL works too. */
+  data: z.string().min(1),
+});
+
+export type AttachmentInput = z.infer<typeof attachmentInputSchema>;
+
+const attachmentInfoSchema = z.object({
+  name: z.string(),
+  type: z.string(),
+  /** In bytes. */
+  size: z.number(),
+  /** SHA-256 of the content. */
+  hash: z.string(),
+});
+
+export type AttachmentInfo = z.infer<typeof attachmentInfoSchema>;
+
 /** One piece of text (or structured data) to generate. */
 export const generateRequestSchema = z.strictObject({
   prompt: z.string().trim().min(1).max(200_000),
@@ -36,9 +57,16 @@ export const generateRequestSchema = z.strictObject({
    */
   agentFolder: z.string().min(1).max(1_000).optional(),
   timeoutSeconds: z.number().int().min(10).max(7_200).optional(),
+  /** Images and documents, together up to 20 MB. */
+  attachments: z.array(attachmentInputSchema).max(20).optional(),
 });
 
 export type GenerateRequest = z.infer<typeof generateRequestSchema>;
+
+/** A request as it is saved and shown: with facts about the attachments in place of their content. */
+export const savedRequestSchema = generateRequestSchema.extend({ attachments: z.array(attachmentInfoSchema).optional() });
+
+export type SavedRequest = z.infer<typeof savedRequestSchema>;
 
 const usefulForMinutesSchema = z.number().int().min(1).max(43_200);
 
@@ -86,7 +114,7 @@ export const jobSchema = z.object({
   status: jobStatusSchema,
   /** Why a queued job is on hold: a plan limit, or a provider that needs you to sign in. */
   waitingFor: z.enum(["limit", "login"]).nullable(),
-  request: generateRequestSchema,
+  request: savedRequestSchema,
   scheduleId: z.string().nullable(),
   runAt: z.string(),
   usefulUntil: z.string(),
@@ -109,7 +137,7 @@ export const scheduleSchema = z.object({
   timezone: z.string(),
   enabled: z.boolean(),
   usefulForMinutes: z.number(),
-  request: generateRequestSchema,
+  request: savedRequestSchema,
   nextRunAt: z.string().nullable(),
   lastRunAt: z.string().nullable(),
   /** Runs that never became a job, because the computer was off or the previous run was unfinished. */
@@ -126,6 +154,8 @@ export const providerStatusSchema = z.object({
   auth: z.enum(["plan", "api-key", "own", "none"]),
   /** Whether it can work as a full agent. */
   agent: z.boolean(),
+  /** Whether images can be attached. Documents always can. */
+  images: z.boolean(),
   installed: z.boolean(),
   version: z.string().optional(),
   login: z.enum(["signed-in", "signed-out", "unknown"]),

@@ -37,8 +37,22 @@ export function claudeEnvironment(auth: "plan" | "api-key"): NodeJS.ProcessEnv {
 
 const output = ["--print", "--output-format", "stream-json", "--verbose", "--no-session-persistence"] as const;
 
+/** Files only fit into the JSON form of the input. */
+export function claudeInput(prompt: string, files: ProviderRequest["files"]): string {
+  if (files === undefined) return prompt;
+  const content = [
+    ...files.map((file) => ({
+      type: file.type.startsWith("image/") ? "image" : "document",
+      source: { type: "base64", media_type: file.type, data: file.data.toString("base64") },
+    })),
+    { type: "text", text: prompt },
+  ];
+  return `${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`;
+}
+
 function requestArgs(request: ProviderRequest): string[] {
   return [
+    ...(request.files === undefined ? [] : ["--input-format", "stream-json"]),
     ...(request.model === undefined ? [] : ["--model", request.model]),
     ...(request.schema === undefined ? [] : ["--json-schema", JSON.stringify(request.schema)]),
   ];

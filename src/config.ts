@@ -5,6 +5,7 @@ import { z } from "zod";
 import { errorMessage } from "./errors.js";
 import { ensurePrivateFolder, readIfExists, writePrivateFile } from "./files.js";
 import { describeIssues, modelNameSchema, providerIdSchema } from "./schemas.js";
+import { toOrigin } from "./server/origins.js";
 
 const providerConfigSchema = z.strictObject({
   enabled: z.boolean().default(true),
@@ -70,8 +71,10 @@ export const configSchema = z.strictObject({
   defaultProvider: providerIdSchema.default("claude"),
   /** Used when a request does not list its own fallback. Empty means never switch. */
   fallback: z.array(providerIdSchema).default([]),
-  /** Web pages allowed to call the runner, such as `http://localhost:3000`. */
-  allowedOrigins: z.array(z.url()).default([]),
+  /** Web pages and browser extensions allowed to call the runner, such as `http://localhost:3000` or `chrome-extension://<id>`. */
+  allowedOrigins: z
+    .array(z.string().refine((address) => toOrigin(address) !== undefined, "must look like http://localhost:3000 or chrome-extension://<id>"))
+    .default([]),
   /** Jobs at once across all providers. Each provider always runs one at a time. */
   maxConcurrent: z.number().int().min(1).max(3).default(2),
   /** Finished jobs are deleted after this many days. */

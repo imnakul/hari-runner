@@ -1,0 +1,27 @@
+# Publishes to npm when a GitHub release is published. npm trusts this file by its name, so no token is saved anywhere.
+name: Publish
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Check that the release tag matches the version
+        run: test "$TAG" = "v$(node -p 'require("./package.json").version')"
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+      - run: npm ci
+      - run: npm run check
+      - run: npm publish

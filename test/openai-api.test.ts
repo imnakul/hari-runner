@@ -6,7 +6,7 @@ import { createClient } from "../src/client.js";
 import { RunnerError } from "../src/errors.js";
 import { silentLogger } from "../src/logger.js";
 import { startRunner, type Runner } from "../src/runner.js";
-import { fakeProvider, hang, say, tempFolder, type FakeProvider } from "./helpers.js";
+import { fakeProvider, hang, PNG, say, tempFolder, type FakeProvider } from "./helpers.js";
 
 const user = (content: unknown): object => ({ role: "user", content });
 
@@ -64,6 +64,22 @@ describe("chat completions", () => {
     expect(JSON.parse(sent.slice(sent.indexOf("[")))).toEqual([user("One"), { role: "assistant", content: "Two" }, user(trick)]);
   });
 
+  it("takes images and files", async () => {
+    const { runner, claude } = await start();
+    const response = await chat(runner, {
+      messages: [
+        user([
+          { type: "text", text: "Compare" },
+          { type: "image_url", image_url: { url: `data:image/png;base64,${PNG.toString("base64")}`, detail: "high" } },
+          { type: "file", file: { filename: "menu.txt", file_data: `data:text/plain;base64,${Buffer.from("Chai 20").toString("base64")}` } },
+        ]),
+      ],
+    });
+    expect(response.status).toBe(200);
+    expect(claude.calls[0]?.files).toEqual([{ name: "image-1", type: "image/png", data: PNG }]);
+    expect(claude.calls[0]?.prompt).toMatch(/"menu.txt":\nChai 20[\s\S]*Compare\n\[Attached: "image-1"\]\n\[Attached: "menu.txt"\]$/);
+  });
+
   it("returns checked JSON for a schema", async () => {
     const { runner, claude } = await start(() => say('Here you go:\n```json\n{"n": 1}\n```'));
     const schema = { type: "object", properties: { n: { type: "number" } }, required: ["n"] };
@@ -75,7 +91,9 @@ describe("chat completions", () => {
   it.each([
     ["the app's own tools", { messages: [user("hi")], tools: [{ type: "function" }] }, /function calling/],
     ["tool results", { messages: [user("hi"), { role: "tool", content: "x" }] }, /function calling/],
-    ["images", { messages: [user([{ type: "image_url", image_url: { url: "x" } }])] }, /Only text/],
+    ["an image from the web", { messages: [user([{ type: "image_url", image_url: { url: "https://example.com/a.png" } }])] }, /data URL/],
+    ["an uploaded file", { messages: [user([{ type: "file", file: { file_id: "file-1" } }])] }, /file_data/],
+    ["sound", { messages: [user([{ type: "input_audio", input_audio: {} }])] }, /Only text, images and files/],
     ["several answers", { messages: [user("hi")], n: 2 }, /one answer/],
     ["no user message", { messages: [{ role: "system", content: "x" }] }, /user message/],
     ["an agent folder that is not allowed", { messages: [user("hi")], agentFolder: import.meta.dirname }, /hari-runner allow/],

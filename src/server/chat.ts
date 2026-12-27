@@ -1,11 +1,16 @@
 import { z } from "zod";
 import { RunnerError } from "../errors.js";
-import { describeIssues, generateRequestSchema, type GenerateRequest } from "../schemas.js";
+import { describeIssues, generateRequestSchema, type AttachmentInput, type GenerateRequest } from "../schemas.js";
 
 /** Names an app may send to get the default provider. */
 const DEFAULT_MODEL_NAMES = new Set(["default", "auto", "hari-runner"]);
 
-const partSchema = z.object({ type: z.string(), text: z.string().optional() });
+const partSchema = z.object({
+  type: z.string(),
+  text: z.string().optional(),
+  image_url: z.object({ url: z.string() }).optional(),
+  file: z.object({ filename: z.string().optional(), file_data: z.string().optional() }).optional(),
+});
 
 const messageSchema = z.object({
   role: z.string(),
@@ -60,16 +65,31 @@ function resolveModel(name: string, providers: readonly string[]): { provider?: 
   return model === "" ? { provider } : { provider, model };
 }
 
-function textOf(message: Message): string {
+/** The text of a message. Its images and files go into `attachments`, and leave their name behind in the text. */
+function textOf(message: Message, attachments: AttachmentInput[]): string {
   if (typeof message.content === "string") return message.content;
   return (message.content ?? [])
     .map((part) => {
-      if (part.type !== "text" || part.text === undefined) {
-        throw new RunnerError("invalid_request", `Only text messages are supported, not "${part.type}".`);
-      }
-      return part.text;
+      if (part.type === "text" && part.text !== undefined) return part.text;
+      const attachment = toAttachment(part, attachments.length + 1);
+      attachments.push(attachment);
+      return `[Attached: "${attachment.name}"]`;
     })
     .join("\n");
+}
+
+function toAttachment(part: z.infer<typeof partSchema>, number: number): AttachmentInput {
+  if (part.type === "image_url" && part.image_url !== undefined) {
+    if (!part.image_url.url.startsWith("data:")) {
+      throw new RunnerError("invalid_request", "hari-runner does not download images. Send the image itself, as a data URL.");
+    }
+    return { name: `image-${number}`, data: part.image_url.url };
+  }
+  if (part.type === "file") {
+    if (part.file?.file_data === undefined) throw new RunnerError("invalid_request", "Send the file itself in file_data. Uploaded files (file_id) are not supported.");
+    return { name: part.file.filename ?? `file-${number}`, data: part.file.file_data };
+  }
+  throw new RunnerError("invalid_request", `Only text, images and files are supported in messages, not "${part.type}".`);
 }
 
 /** One question goes over as it is. A longer chat goes over as JSON, so no message can pass for another. */
@@ -94,7 +114,9 @@ export function toGenerateRequest(chat: ChatRequest, providers: readonly string[
   if ((chat.n ?? 1) !== 1) throw new RunnerError("invalid_request", "Only one answer per request is supported (n: 1).");
 
   const isSystem = (message: Message): boolean => message.role === "system" || message.role === "developer";
-  const system = chat.messages.filter(isSystem).map(textOf).join("\n\n").trim();
+  const attachments: AttachmentInput[] = [];
+  const read = (message: Message): string => textOf(message, attachments);
+  const system = chat.messages.filter(isSystem).map(read).join("\n\n").trim();
   const talk = chat.messages.filter((message) => !isSystem(message));
   const strange = talk.find((message) => message.role !== "user" && message.role !== "assistant");
   if (strange !== undefined) throw new RunnerError("invalid_request", `Unknown message role "${strange.role}".`);
@@ -102,7 +124,8 @@ export function toGenerateRequest(chat: ChatRequest, providers: readonly string[
 
   const parsed = generateRequestSchema.safeParse({
     ...resolveModel(chat.model, providers),
-    prompt: toPrompt(talk.map((message) => ({ role: message.role, content: textOf(message) }))),
+    prompt: toPrompt(talk.map((message) => ({ role: message.role, content: read(message) }))),
+    ...(attachments.length === 0 ? {} : { attachments }),
     ...(system === "" ? {} : { system }),
     ...(schema === undefined ? {} : { schema }),
     ...(chat.fallback === undefined ? {} : { fallback: chat.fallback }),

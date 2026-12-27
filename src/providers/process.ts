@@ -1,9 +1,10 @@
 import { spawn as spawnNative, type ChildProcess } from "node:child_process";
-import { accessSync, constants, mkdtempSync, rmSync, statSync } from "node:fs";
+import { accessSync, constants, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { spawn } from "cross-spawn";
+import type { Attachment } from "../attachments/text.js";
 import { RunnerError } from "../errors.js";
 import type { ProviderOutput } from "./types.js";
 
@@ -78,11 +79,25 @@ export function presentVariables(names: readonly string[]): string[] {
   return names.filter((name) => (process.env[name] ?? "").trim() !== "");
 }
 
+export type WorkFolder = {
+  dir: string;
+  /** Save attachments for tools that only take files from disk. Returns their full paths. */
+  addFiles(files: readonly Attachment[]): string[];
+  remove(): void;
+};
+
 /** An empty folder, so the AI tool never picks up a project's files or instructions. */
-export function createWorkFolder(): { dir: string; remove(): void } {
+export function createWorkFolder(): WorkFolder {
   const dir = mkdtempSync(path.join(tmpdir(), "hari-runner-"));
   return {
     dir,
+    addFiles: (files) =>
+      files.map(({ type, data }, index) => {
+        // Never use the given name in a path. The prompt already tells the AI which file is which.
+        const file = path.join(dir, `attachment-${index + 1}.${type.split("/")[1] ?? "bin"}`);
+        writeFileSync(file, data);
+        return file;
+      }),
     // Windows can hold a file for a moment after its process exits, hence the retries.
     remove: () => {
       try {

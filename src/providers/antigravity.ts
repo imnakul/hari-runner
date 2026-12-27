@@ -23,6 +23,7 @@ export class AntigravityProvider implements Provider {
   readonly id = "antigravity";
   readonly label = "Antigravity";
   readonly supportsAgent = true;
+  readonly files = { images: true, pdfs: false };
   readonly model: string | undefined;
   private readonly config: ProviderConfig;
   private readonly apiKeyHome: string;

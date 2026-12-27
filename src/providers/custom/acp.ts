@@ -9,6 +9,7 @@ export class AcpProvider implements Provider {
   readonly id: string;
   readonly label: string;
   readonly supportsAgent = true;
+  readonly files = { images: true, pdfs: false };
   readonly model: string | undefined;
   private readonly config: AcpProviderConfig;
 

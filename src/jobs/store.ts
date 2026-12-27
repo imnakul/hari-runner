@@ -3,17 +3,20 @@ import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { errorDetailsSchema, type ErrorDetails } from "../errors.js";
 import {
-  generateRequestSchema,
   generateResultSchema,
   jobStatusSchema,
-  type GenerateRequest,
+  savedRequestSchema,
   type GenerateResult,
   type Job,
   type JobStatus,
+  type SavedRequest,
   type Schedule,
 } from "../schemas.js";
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
+
+/** Attachments, saved once each however many jobs use them. Added in version 2. */
+const CREATE_FILES = "CREATE TABLE files (hash TEXT PRIMARY KEY, data BLOB NOT NULL) STRICT;";
 
 const CREATE_TABLES = `
   CREATE TABLE jobs (
@@ -70,7 +73,7 @@ const jobRowSchema = z
     id: z.string(),
     status: jobStatusSchema,
     waiting_for: z.enum(["limit", "login"]).nullable(),
-    request: jsonText.pipe(generateRequestSchema),
+    request: jsonText.pipe(savedRequestSchema),
     providers: jsonText.pipe(z.array(z.string())),
     on_hold: z.enum(["wait", "fail"]),
     schedule_id: z.string().nullable(),
@@ -116,7 +119,7 @@ const scheduleRowSchema = z
     timezone: z.string(),
     enabled: z.number(),
     useful_for_minutes: z.number(),
-    request: jsonText.pipe(generateRequestSchema),
+    request: jsonText.pipe(savedRequestSchema),
     next_run_at: z.number().nullable(),
     last_run_at: z.number().nullable(),
     skipped_runs: z.number(),
@@ -140,7 +143,7 @@ export type StoredSchedule = z.infer<typeof scheduleRowSchema>;
 
 export type NewJob = {
   id: string;
-  request: GenerateRequest;
+  request: SavedRequest;
   /** Providers this job may use, best first. */
   providers: string[];
   /** What to do when every provider is on hold: keep waiting, or fail straight away. */
@@ -252,6 +255,21 @@ export class JobStore {
         .prepare("SELECT * FROM jobs WHERE status = 'queued' AND next_attempt_at <= ? ORDER BY next_attempt_at, rowid LIMIT ?")
         .all(now, limit),
     );
+  }
+
+  saveFile(hash: string, data: Buffer): void {
+    this.db.prepare("INSERT OR IGNORE INTO files VALUES (?, ?)").run(hash, data);
+  }
+
+  readFile(hash: string): Buffer | undefined {
+    const row = parseRow(z.object({ data: z.instanceof(Uint8Array) }), this.db.prepare("SELECT data FROM files WHERE hash = ?").get(hash));
+    return row && Buffer.from(row.data);
+  }
+
+  /** Delete attachments that no job or schedule needs any more. A hash can only appear in a request that uses the file. */
+  deleteUnusedFiles(): void {
+    this.db.exec(`DELETE FROM files WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE instr(request, files.hash) > 0)
+      AND NOT EXISTS (SELECT 1 FROM schedules WHERE instr(request, files.hash) > 0)`);
   }
 
   /** Queued jobs whose answer is no longer useful. */
@@ -432,7 +450,8 @@ export class JobStore {
       this.db.close();
       throw new Error("The job database was made by a newer hari-runner. Update hari-runner to open it.");
     }
-    if (version === 0) this.db.exec(`BEGIN; ${CREATE_TABLES} PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT;`);
+    if (version === SCHEMA_VERSION) return;
+    this.db.exec(`BEGIN; ${version === 0 ? CREATE_TABLES : ""} ${CREATE_FILES} PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT;`);
   }
 }
 

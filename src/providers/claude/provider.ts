@@ -7,7 +7,7 @@ import { RunnerError } from "../../errors.js";
 import { createWorkFolder, findExecutable, presentVariables, queryProgram, runWithReader, versionIn } from "../process.js";
 import { describeSchema } from "../prompt.js";
 import type { LoginCommand, Provider, ProviderCheck, ProviderOutput, ProviderRequest, StepListener } from "../types.js";
-import { buildClaudeAgentArgs, buildClaudeArgs, CLAUDE_BILLING_VARIABLES, claudeEnvironment } from "./args.js";
+import { buildClaudeAgentArgs, buildClaudeArgs, claudeInput, CLAUDE_BILLING_VARIABLES, claudeEnvironment } from "./args.js";
 import { ClaudeOutputReader } from "./protocol.js";
 
 const DEFAULT_SYSTEM_PROMPT = "You are a writing assistant. Reply with only the requested text.";
@@ -21,6 +21,7 @@ export class ClaudeProvider implements Provider {
   readonly id = "claude";
   readonly label = "Claude";
   readonly supportsAgent = true;
+  readonly files = { images: true, pdfs: true };
   readonly model: string | undefined;
   private readonly config: ProviderConfig;
 
@@ -86,7 +87,7 @@ export class ClaudeProvider implements Provider {
             : buildClaudeArgs(asked, systemPromptFile),
           env: claudeEnvironment(this.config.auth),
           cwd: agentFolder ?? emptyFolder,
-          stdin: schemaInPrompt ? `${prompt}\n\n${describeSchema(schema)}` : prompt,
+          stdin: claudeInput(schemaInPrompt ? `${prompt}\n\n${describeSchema(schema)}` : prompt, request.files),
           signal,
         },
         new ClaudeOutputReader(this.config.auth, isAgent ? onStep : undefined),

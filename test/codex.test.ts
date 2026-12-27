@@ -13,7 +13,7 @@ import { CodexOutputReader, readResetTime } from "../src/providers/codex/protoco
 import { buildCodexAgentArgs, buildCodexArgs, CodexProvider } from "../src/providers/codex/provider.js";
 import { runProcess, type RunOutcome } from "../src/providers/process.js";
 import type { StepListener } from "../src/providers/types.js";
-import { noSteps, setEnv, tempFolder } from "./helpers.js";
+import { noSteps, PNG, setEnv, tempFolder } from "./helpers.js";
 
 const CODEX = path.join(path.dirname(createRequire(import.meta.url).resolve("@openai/codex/package.json")), "bin", "codex.js");
 const BARE_ARGS = ["exec", "--json", "--skip-git-repo-check", "-"];
@@ -44,6 +44,7 @@ async function readBody(request: IncomingMessage): Promise<string> {
 type Lab = {
   tools: Set<string>;
   requests: () => number;
+  lastRequest: () => string;
   mcpStarted: () => boolean;
   run: (args: string[], onLine?: (line: string) => void) => Promise<RunOutcome>;
 };
@@ -52,12 +53,14 @@ type Lab = {
 async function lab(reply?: { item: object } | { status: number; body: object }): Promise<Lab> {
   const tools = new Set<string>();
   let count = 0;
+  let last = "";
   const server = createServer((request, response) => {
     void readBody(request).then((raw) => {
       if (request.method !== "POST" || request.url?.includes("/responses") !== true) {
         response.end('{"data":[],"models":[]}');
         return;
       }
+      last = raw;
       const body = requestSchema.parse(JSON.parse(raw));
       toolNames(body).forEach((name) => tools.add(name));
       count += 1;
@@ -102,6 +105,7 @@ async function lab(reply?: { item: object } | { status: number; body: object }):
   return {
     tools,
     requests: () => count,
+    lastRequest: () => last,
     mcpStarted: () => existsSync(mcpLog),
     run: (args, onLine) =>
       runProcess({
@@ -146,6 +150,15 @@ describe("the real Codex, locked by hari-runner", () => {
     await codex.run(BARE_ARGS);
     expect([...codex.tools]).toContain("exec_command");
     expect(codex.mcpStarted()).toBe(true);
+  });
+
+  it.each([["text", buildCodexArgs], ["agent", buildCodexAgentArgs]])("shows images to the model in a %s job", async (_name, build) => {
+    const image = path.join(tempFolder(), "photo.png");
+    writeFileSync(image, PNG);
+    const codex = await lab();
+    expect(await outcomeOf(codex, build(undefined, [image, image]))).toMatchObject({ text: "Hi" });
+    expect(codex.lastRequest().match(/"input_image"/g)).toHaveLength(2);
+    expect(codex.lastRequest()).toContain("Say hi");
   });
 
   // The runner stops at the first tool call. Here Codex runs on, to check that it is safe by itself too.

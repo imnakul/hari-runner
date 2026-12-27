@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { hasImages, prepareAttachments, readAttachments, type AttachedFile } from "../attachments/index.js";
+import type { Attachment } from "../attachments/text.js";
 import type { RunnerConfig } from "../config.js";
 import { RunnerError, toRunnerError } from "../errors.js";
 import type { Logger } from "../logger.js";
@@ -10,6 +12,7 @@ import {
   type JobRequest,
   type JobStatus,
   type ProviderStatus,
+  type SavedRequest,
   type Schedule,
   type ScheduleRequest,
 } from "../schemas.js";
@@ -69,6 +72,15 @@ function agentStopped(cause: RunnerError, steps: readonly string[]): RunnerError
     `The agent stopped before it finished, and may already have changed things, so it was not started again. Reason: ${cause.message} Check the folder, then retry the job if you want to.`,
     { steps, cause, ...(cause.resetAt === undefined ? {} : { resetAt: cause.resetAt }) },
   );
+}
+
+type ReadRequest = { request: SavedRequest; files: AttachedFile[] };
+
+/** Take the attachments out of a new request, leaving facts about them in their place. */
+function readRequest({ attachments, ...request }: GenerateRequest): ReadRequest {
+  if (attachments === undefined || attachments.length === 0) return { request, files: [] };
+  const files = readAttachments(attachments);
+  return { request: { ...request, attachments: files.map((file) => file.info) }, files };
 }
 
 /**
@@ -137,11 +149,12 @@ export class JobEngine {
   }
 
   createJob(request: JobRequest): { job: Job; created: boolean } {
-    const { runAt, usefulForMinutes, idempotencyKey, ...generate } = request;
+    const { runAt, usefulForMinutes, idempotencyKey, ...asked } = request;
+    const read = readRequest(asked);
     if (idempotencyKey !== undefined) {
       const existing = this.store.findByKey(idempotencyKey);
       if (existing) {
-        if (JSON.stringify(existing.request) !== JSON.stringify(generate)) {
+        if (JSON.stringify(existing.request) !== JSON.stringify(read.request)) {
           throw new RunnerError("invalid_request", "This idempotencyKey was already used for a different request.");
         }
         return { job: toJob(existing), created: false };
@@ -152,7 +165,7 @@ export class JobEngine {
     const usefulUntil = start + (usefulForMinutes ?? DEFAULT_USEFUL_MINUTES) * MINUTE;
     if (usefulUntil < now) throw new RunnerError("invalid_request", "runAt is too far in the past for this job to be useful.");
     const job = this.store.insertJob({
-      ...this.newJob(generate, now),
+      ...this.newJob(this.accept(read), now),
       idempotencyKey: idempotencyKey ?? null,
       runAt: start,
       usefulUntil,
@@ -165,7 +178,7 @@ export class JobEngine {
   async generate(request: GenerateRequest, signal?: AbortSignal): Promise<GenerateResult & { jobId: string }> {
     const now = this.now();
     const { id } = this.store.insertJob({
-      ...this.newJob(request, now),
+      ...this.newJob(this.accept(readRequest(request)), now),
       onHold: "fail",
       runAt: now,
       usefulUntil: now + DIRECT_REQUEST_QUEUE_MS,
@@ -230,7 +243,7 @@ export class JobEngine {
     const now = this.now();
     const timezone = request.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
     assertValidCron(request.cron, timezone, new Date(now));
-    this.assertRunnable(request.request);
+    const saved = this.accept(readRequest(request.request));
     return toSchedule(
       this.store.insertSchedule({
         id: randomUUID(),
@@ -238,7 +251,7 @@ export class JobEngine {
         cron: request.cron,
         timezone,
         usefulForMinutes: request.usefulForMinutes ?? DEFAULT_USEFUL_MINUTES,
-        request: request.request,
+        request: saved,
         nextRunAt: nextRun(request.cron, timezone, new Date(now)),
         createdAt: now,
       }),
@@ -278,6 +291,7 @@ export class JobEngine {
         const hold = this.holdFor(provider.id);
         return {
           ...(await provider.check()),
+          images: provider.files.images,
           onHold: hold ? { reason: hold.reason, until: new Date(hold.until).toISOString() } : null,
         };
       }),
@@ -306,6 +320,7 @@ export class JobEngine {
       if (now - this.lastPrune >= PRUNE_EVERY_MS) {
         this.lastPrune = now;
         this.store.deleteFinishedBefore(now - this.config.keepJobsForDays * DAY);
+        this.store.deleteUnusedFiles();
       }
     } catch (error) {
       // One bad tick, such as a full disk, must not stop the runner for good.
@@ -313,8 +328,7 @@ export class JobEngine {
     }
   }
 
-  private newJob(request: GenerateRequest, now: number): Omit<NewJob, "runAt" | "usefulUntil"> {
-    this.assertRunnable(request);
+  private newJob(request: SavedRequest, now: number): Omit<NewJob, "runAt" | "usefulUntil"> {
     return {
       id: randomUUID(),
       request,
@@ -326,13 +340,32 @@ export class JobEngine {
     };
   }
 
-  private providersFor(request: GenerateRequest): string[] {
+  /** Check that a new request can run, and put its attachments in the store. */
+  private accept({ request, files }: ReadRequest): SavedRequest {
+    this.assertRunnable(request);
+    for (const { info, data } of files) this.store.saveFile(info.hash, data);
+    return request;
+  }
+
+  private loadAttachments(request: SavedRequest): Attachment[] {
+    return (request.attachments ?? []).map(({ name, type, hash }) => {
+      const data = this.store.readFile(hash);
+      if (data === undefined) throw new RunnerError("invalid_request", `${name}: the attachment is no longer saved. Send it again.`);
+      return { name, type, data };
+    });
+  }
+
+  private providersFor(request: SavedRequest): string[] {
     // The config's fallback list is for every job, so leave out the ones that cannot do this kind.
-    const usual = this.config.fallback.filter((id) => request.agentFolder === undefined || this.providers.get(id)?.supportsAgent === true);
+    const usual = this.config.fallback.filter((id) => {
+      const provider = this.providers.get(id);
+      if (provider === undefined) return true;
+      return (request.agentFolder === undefined || provider.supportsAgent) && (!hasImages(request.attachments) || provider.files.images);
+    });
     return [...new Set([request.provider ?? this.config.defaultProvider, ...(request.fallback ?? usual)])];
   }
 
-  private assertRunnable(request: GenerateRequest): void {
+  private assertRunnable(request: SavedRequest): void {
     const unknown = this.providersFor(request).filter((id) => !this.providers.has(id));
     if (unknown.length > 0) {
       const known = [...this.providers.keys()].join(", ") || "none";
@@ -342,6 +375,10 @@ export class JobEngine {
       const textOnly = this.providersFor(request).filter((id) => this.providers.get(id)?.supportsAgent === false);
       if (textOnly.length > 0) throw new RunnerError("invalid_request", `${textOnly.join(", ")} can only write text, so it cannot be used with agentFolder.`);
       resolveAgentFolder(request.agentFolder, this.config.agentFolders);
+    }
+    if (hasImages(request.attachments)) {
+      const blind = this.providersFor(request).filter((id) => this.providers.get(id)?.files.images === false);
+      if (blind.length > 0) throw new RunnerError("invalid_request", `${blind.join(", ")} cannot look at images. Choose another provider.`);
     }
     if (request.schema) assertValidSchema(request.schema);
   }
@@ -503,7 +540,7 @@ export class JobEngine {
 
   private async execute(job: StoredJob, provider: Provider, controller: AbortController, folder: string | undefined): Promise<void> {
     const isAgent = folder !== undefined;
-    const { prompt, system, model, schema, timeoutSeconds = isAgent ? DEFAULT_AGENT_TIMEOUT_SECONDS : DEFAULT_TIMEOUT_SECONDS } = job.request;
+    const { system, model, schema, timeoutSeconds = isAgent ? DEFAULT_AGENT_TIMEOUT_SECONDS : DEFAULT_TIMEOUT_SECONDS } = job.request;
     const steps: string[] = [];
     const timeout = setTimeout(() => {
       controller.abort(new RunnerError("timeout", `No answer after ${timeoutSeconds} seconds.`, { provider: provider.id }));
@@ -511,9 +548,12 @@ export class JobEngine {
     // A model name belongs to one provider, so fallbacks use their own default.
     const isMain = provider.id === (job.request.provider ?? this.config.defaultProvider);
     try {
+      const { prompt, files } = await prepareAttachments(job.request.prompt, this.loadAttachments(job.request), provider.files);
+      controller.signal.throwIfAborted();
       const output = await provider.generate(
         {
           prompt,
+          ...(files.length === 0 ? {} : { files }),
           ...(system === undefined ? {} : { system }),
           ...(model === undefined || !isMain ? {} : { model }),
           ...(schema === undefined ? {} : { schema }),

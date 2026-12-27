@@ -36,6 +36,7 @@ export class CommandCodeProvider implements Provider {
   readonly id = "command-code";
   readonly label = "Command Code";
   readonly supportsAgent = true;
+  readonly files = { images: false, pdfs: false };
   readonly model: string | undefined;
   private readonly config: ProviderConfig;
 

@@ -13,6 +13,7 @@ export function toProviderError(provider: string, cause: unknown): RunnerError {
   const make = (code: RunnerError["code"], message: string): RunnerError => new RunnerError(code, message, { provider, cause });
   if (hasCode(cause, "AUTH_REQUIRED")) return make("login_required", "Sign-in is needed.");
   if (hasCode(cause, "ACP_MODEL_UNSUPPORTED")) return make("model_unavailable", errorMessage(cause));
+  if (hasCode(cause, "UNSUPPORTED_PROMPT_CONTENT")) return make("invalid_request", `${provider} cannot look at images. Choose another provider.`);
   return classifyMessage(provider, errorMessage(cause));
 }
 
