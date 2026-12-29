@@ -1,6 +1,6 @@
 {
   "name": "hari-runner",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Run your AI subscription anywhere: in your scripts, apps or own product. No API key, no extra API cost.",
   "keywords": [
     "ai-subscription",
