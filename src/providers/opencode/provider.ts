@@ -5,8 +5,12 @@ import { createWorkFolder, credentialVariables, environmentWithout, findExecutab
 import { composePrompt } from "../prompt.js";
 import type { LoginCommand, Provider, ProviderCheck, ProviderOutput, ProviderRequest, StepListener } from "../types.js";
 import { OpenCodeOutputReader } from "./protocol.js";
+import type { ModelOption } from "../../schemas.js";
+import { readOpenCodeModels } from "../models.js";
 
 const INSTALL_HELP = "Install OpenCode with `npm install -g opencode-ai`, then run `hari-runner login opencode`.";
+/** OpenCode 2 dropped the options that keep text jobs locked down, so it stays off until its new lock is checked. */
+const TOO_NEW = "hari-runner does not work with OpenCode 2 yet. Choose another provider for now.";
 const DELETE_TIMEOUT_MS = 10_000;
 const UNCHECKED_IMAGES = "No model was named, so hari-runner could not check whether it can look at images. Set one to be sure.";
 /** The name of the locked-down agent that text jobs run as. */
@@ -61,6 +65,10 @@ export function seesImages(list: string, model: string): boolean | undefined {
   }
 }
 
+function isTooNew(output: string): boolean {
+  return Number.parseInt(versionIn(output).version ?? "0", 10) >= 2;
+}
+
 /** Runs the user's own installed OpenCode, with whatever services they connected to it. */
 export class OpenCodeProvider implements Provider {
   readonly id = "opencode";
@@ -80,8 +88,9 @@ export class OpenCodeProvider implements Provider {
     const file = this.findBinary();
     if (file === undefined) return { ...base, installed: false, login: "unknown", help: INSTALL_HELP, warnings: [] };
     const env = this.environment();
-    const [version, accounts, models] = await Promise.all([
-      queryProgram(file, ["--version"], env),
+    const version = await queryProgram(file, ["--version"], env);
+    if (isTooNew(version.stdout)) return { ...base, installed: true, ...versionIn(version.stdout), login: "unknown", help: TOO_NEW, warnings: [] };
+    const [accounts, models] = await Promise.all([
       queryProgram(file, ["auth", "list"], env),
       queryProgram(file, ["models"], env),
     ]);
@@ -113,7 +122,7 @@ export class OpenCodeProvider implements Provider {
     const hasFiles = files.length > 0;
     const env = { ...this.environment(), OPENCODE_CONFIG_CONTENT: JSON.stringify(isAgent ? COMMON_CONFIG : TEXT_CONFIG) };
     const reader = new OpenCodeOutputReader(isAgent ? onStep : undefined);
-    if (hasFiles && model !== undefined) await this.assertSeesImages(file, model, env);
+    const isChecked = hasFiles && model !== undefined && (await this.assertSeesImages(file, model, env));
     signal.throwIfAborted();
     const folder = createWorkFolder();
     try {
@@ -128,12 +137,12 @@ export class OpenCodeProvider implements Provider {
         },
         reader,
       );
-      if (model !== undefined) return { ...output, model };
-      return hasFiles ? { ...output, warnings: [...output.warnings, UNCHECKED_IMAGES] } : output;
+      const warnings = hasFiles && !isChecked ? [...output.warnings, UNCHECKED_IMAGES] : output.warnings;
+      return { ...output, warnings, ...(model === undefined ? {} : { model }) };
     } finally {
       // Text jobs leave nothing in the user's OpenCode history. Agent work stays, so it can be looked up.
       if (!isAgent && reader.sessionId !== undefined) {
-        await queryProgram(file, ["session", "delete", reader.sessionId], env, DELETE_TIMEOUT_MS);
+        await queryProgram(file, ["session", "delete", reader.sessionId], env, { timeoutMs: DELETE_TIMEOUT_MS });
       }
       folder.remove();
     }
@@ -144,12 +153,22 @@ export class OpenCodeProvider implements Provider {
     return file === undefined ? undefined : { file, args: ["auth", "login"], env: this.environment() };
   }
 
-  /** For a model without eyes, OpenCode leaves the image out, and the AI says so in a normal answer. So check first. */
-  private async assertSeesImages(file: string, model: string, env: NodeJS.ProcessEnv): Promise<void> {
+  /**
+   * For a model without eyes, OpenCode leaves the image out, and the AI says so in a normal answer. So check first.
+   * Newer versions of OpenCode no longer tell. Returns whether it is certain.
+   */
+  private async assertSeesImages(file: string, model: string, env: NodeJS.ProcessEnv): Promise<boolean> {
     const { stdout } = await queryProgram(file, ["models", model.split("/")[0] ?? "", "--verbose"], env);
-    if (seesImages(stdout, model) === false) {
+    const sees = seesImages(stdout, model);
+    if (sees === false) {
       throw new RunnerError("invalid_request", `The model ${model} cannot look at images. Choose another model.`, { provider: this.id });
     }
+    return sees === true;
+  }
+
+  async listModels(): Promise<ModelOption[]> {
+    const file = this.findBinary();
+    return file === undefined ? [] : readOpenCodeModels((await queryProgram(file, ["models"], this.environment())).stdout);
   }
 
   private findBinary(): string | undefined {

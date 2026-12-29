@@ -7,7 +7,7 @@ const mode = process.env.FAKE_MODE;
 const log = (entry) => { if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, `${JSON.stringify(entry)}\n`); };
 const print = (type, body) => { console.log(JSON.stringify({ type, sessionID: "ses_1", ...body })); };
 
-if (args[0] === "--version") console.log("1.19.6");
+if (args[0] === "--version") console.log(mode === "version-2" ? "2.6.7" : "1.19.6");
 else if (args[0] === "auth") console.log(mode === "free" ? "0 credentials" : "2 credentials");
 else if (args.includes("--verbose")) console.log(["x/eyes", "x/blind"].map((id) => `${id}\n${JSON.stringify({ capabilities: { input: { image: id === "x/eyes" } } }, null, 2)}`).join("\n"));
 else if (args[0] === "models") { if (mode !== "signed-out") console.log("opencode/some-free\nanthropic/some-model"); }

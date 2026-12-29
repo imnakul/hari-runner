@@ -27,6 +27,13 @@ describe("running Claude Code", () => {
     expect(existsSync(seen.cwd)).toBe(false);
   });
 
+  it("hands over the answer in pieces when someone listens, without its thinking", async () => {
+    const pieces: string[] = [];
+    const output = await fakeClaude().generate({ prompt: "hi" }, signal(), noSteps, (piece) => { pieces.push(piece); });
+    expect(pieces).toEqual(["You said: ", "hi"]);
+    expect(output.text).toBe("You said: hi");
+  });
+
   it("shows images and PDFs to the model", async () => {
     const log = path.join(tempFolder(), "log.json");
     setEnv({ FAKE_LOG: log });

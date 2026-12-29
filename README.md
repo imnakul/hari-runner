@@ -58,7 +58,7 @@ Then sign in to the providers you want:
 | Claude | [Claude Code](https://claude.com/product/claude-code) | `hari-runner login claude` |
 | Codex | `npm install -g @openai/codex` | `hari-runner login codex` |
 | Antigravity | [Antigravity CLI](https://antigravity.google) 1.6 or newer | `hari-runner login antigravity` |
-| OpenCode | `npm install -g opencode-ai` | `hari-runner login opencode` |
+| OpenCode 1 (version 2 does not work yet) | `npm install -g opencode-ai@1` | `hari-runner login opencode` |
 | Command Code | `npm install -g command-code` | `hari-runner login command-code` |
 | OpenRouter, Ollama and others | [Add any other provider](#add-any-other-provider) | |
 
@@ -67,7 +67,7 @@ Check it, then start it:
 ```bash
 hari-runner setup           # creates your settings and shows what is ready
 hari-runner doctor --test   # sends one short prompt to each ready provider
-hari-runner start           # keep this window open
+hari-runner start           # keep this window open, or add --background
 ```
 
 In a second window:
@@ -154,13 +154,25 @@ curl http://127.0.0.1:4777/v1/generate \
 
 On Windows, run this in Git Bash.
 
+### Start and stop
+
+```bash
+hari-runner start --background   # no window needed
+hari-runner stop
+hari-runner startup on           # also start it when you sign in to your computer
+```
+
+In the background, its messages go to `~/.hari-runner/runner.log`.
+
 ### Browser extensions
 
 1. In your manifest, add `"host_permissions": ["http://127.0.0.1/*"]`.
-2. Add the extension's address to `allowedOrigins` in the [settings](#settings), then restart hari-runner. For Chrome and Edge it is `chrome-extension://<id>`, with the ID from `chrome://extensions`.
+2. Run `hari-runner connect chrome-extension://<id>`, with the ID from `chrome://extensions`, then restart hari-runner. `disconnect` takes it back.
 3. Call it from the background script, popup or side panel. A content script counts as the web page it runs on, so let it ask the background script.
 
 Let the user paste the token into your extension's own settings. Never put it in the extension's code. A Firefox extension gets a different address on every computer.
+
+An extension can also turn hari-runner on. `connect` registers a small starter with Chrome, Edge, Brave, Vivaldi and Chromium. With the `nativeMessaging` permission, the extension calls `chrome.runtime.sendNativeMessage("io.github.imnakul.hari_runner", {})` and gets `{"ok": true}`, or `{"ok": false, "message": "…"}`. The starter can only start hari-runner. It ignores what it is sent, and only the extensions you connected can call it.
 
 ### TypeScript
 
@@ -301,8 +313,18 @@ It works with Claude, Codex, Antigravity, OpenCode, Command Code and added codin
 | `keepJobsForDays` | `30` | When finished jobs are deleted |
 | `providers.<id>.enabled` | `true` | Turn a provider off |
 | `providers.<id>.model` | not set | Its default model |
+| `providers.<id>.effort` | not set | How hard it thinks, such as `"low"` or `"high"`, for Claude, Codex and Command Code |
 | `providers.<id>.path` | not set | Full path to its program, if it is not found |
 | `providers.<id>.auth` | `"plan"` | `"api-key"` uses a paid key from `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or `COMMAND_CODE_API_KEY`. For OpenCode, it lets through every key you have set |
+
+### More than one Claude account
+
+```bash
+hari-runner add claude-work --claude --label "Claude - Work"
+hari-runner login claude-work
+```
+
+Restart hari-runner, then use `claude-work` like any other provider. Each account has its own sign-in, kept by Claude Code in `~/.hari-runner/accounts`. hari-runner never changes accounts by itself, unless you list one as a `fallback`. `hari-runner remove claude-work` deletes that sign-in from this computer.
 
 ## Is it safe?
 
@@ -328,7 +350,7 @@ It works with Claude, Codex, Antigravity, OpenCode, Command Code and added codin
 
 ## Good to know
 
-- **It must be running.** Jobs run only while `hari-runner start` is open. It does not start with your computer yet.
+- **It must be running.** Jobs run only while hari-runner is on. `hari-runner startup on` starts it with your computer.
 - **It is for your own plan.** Plans are meant for normal personal use, so each provider runs one job at a time and schedules run at most every 5 minutes. Never share one login between people.
 - **Check the rules before you launch a product on it.** Each customer would run it on their own computer with their own plan. You may not collect their logins or run it for them on your server. Read the current terms of [Anthropic](https://code.claude.com/docs/en/legal-and-compliance), OpenAI, Google or whichever provider you use first. They change.
 - **Your prompts go to the provider you choose.** OpenCode and OpenRouter have free models whose makers may learn from what you send. Use a paid or local model for anything private.
@@ -338,14 +360,14 @@ It works with Claude, Codex, Antigravity, OpenCode, Command Code and added codin
 
 | You see | Do this |
 | --- | --- |
-| `hari-runner is not running` | Run `hari-runner start` and keep it open |
+| `hari-runner is not running` | Run `hari-runner start --background` |
 | `not installed`, but you have it | Put its full path in `providers.<id>.path` |
 | `not signed in` | `hari-runner login <provider>` |
 | `Unknown or switched-off provider` | Run `hari-runner add <name>`, then restart hari-runner |
 | `Agents may not work in ... yet` | Run `hari-runner allow <folder>`, then restart hari-runner |
 | `Port 4777 is already in use` | Change `port` in the settings |
-| `Another hari-runner is already using this folder` | It is already running in another window |
-| `403 forbidden` from a web page or extension | Add its address, shown in the message, to `allowedOrigins`. Then restart hari-runner |
+| `Another hari-runner is already using this folder` | It is already running, in another window or in the background. `hari-runner stop` stops it |
+| `403 forbidden` from a web page or extension | Run `hari-runner connect <address>` with the address shown in the message. Then restart hari-runner |
 
 ## Work on it
 

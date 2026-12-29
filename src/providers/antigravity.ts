@@ -4,6 +4,8 @@ import { RunnerError } from "../errors.js";
 import { runAcpPrompt } from "./acp/run.js";
 import { environmentWithout, findExecutable, presentVariables, queryProgram, versionIn, type QueryResult } from "./process.js";
 import type { LoginCommand, Provider, ProviderCheck, ProviderOutput, ProviderRequest, StepListener } from "./types.js";
+import type { ModelOption } from "../schemas.js";
+import { readAntigravityModels } from "./models.js";
 
 const CHECK_TIMEOUT_MS = 30_000;
 const PROGRAM_NAMES = ["agy", "antigravity"] as const;
@@ -101,11 +103,16 @@ export class AntigravityProvider implements Provider {
     return file === undefined ? undefined : { file, args: ["login"], env: environmentWithout(PLAN_BLOCKED_VARIABLES) };
   }
 
+  async listModels(): Promise<ModelOption[]> {
+    const file = this.findBinary();
+    return file === undefined ? [] : readAntigravityModels((await this.query(file, ["models"])).stdout);
+  }
+
   private findBinary(): string | undefined {
     return findExecutable(PROGRAM_NAMES, this.config.path);
   }
 
   private query(file: string, args: string[]): Promise<QueryResult> {
-    return queryProgram(file, args, environmentWithout(PLAN_BLOCKED_VARIABLES), CHECK_TIMEOUT_MS);
+    return queryProgram(file, args, environmentWithout(PLAN_BLOCKED_VARIABLES), { timeoutMs: CHECK_TIMEOUT_MS });
   }
 }

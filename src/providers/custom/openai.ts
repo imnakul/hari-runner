@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { OpenAiProviderConfig } from "../../config.js";
 import { errorMessage, RunnerError } from "../../errors.js";
 import { readKey } from "../../keys.js";
+import { modelNameSchema, type ModelOption } from "../../schemas.js";
 import { classifyMessage } from "../classify.js";
 import { describeSchema } from "../prompt.js";
 import type { LoginCommand, Provider, ProviderCheck, ProviderOutput, ProviderRequest } from "../types.js";
@@ -9,6 +10,8 @@ import type { LoginCommand, Provider, ProviderCheck, ProviderOutput, ProviderReq
 const CHECK_TIMEOUT_MS = 8_000;
 
 const errorSchema = z.object({ error: z.union([z.string(), z.object({ message: z.string() })]) });
+
+const modelsSchema = z.object({ data: z.array(z.object({ id: modelNameSchema }).or(z.unknown().transform(() => undefined))) });
 
 const answerSchema = z.object({
   model: z.string().optional(),
@@ -39,6 +42,12 @@ export class OpenAiProvider implements Provider {
     this.model = config.model;
     this.config = config;
     this.home = home;
+  }
+
+  async listModels(): Promise<ModelOption[]> {
+    const response = await fetch(this.address("models"), { headers: this.headers(this.key()), redirect: "error", signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) });
+    const { data } = modelsSchema.parse(await response.json());
+    return data.flatMap((model) => (model === undefined ? [] : [{ id: model.id, label: model.id, efforts: [] }]));
   }
 
   async check(): Promise<ProviderCheck> {

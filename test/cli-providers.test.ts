@@ -78,6 +78,11 @@ describe("OpenCode", () => {
     expect(await stepsAfter("too-old")).toEqual([]);
   });
 
+  it("says that OpenCode 2 does not work yet", async () => {
+    setEnv({ FAKE_MODE: "version-2" });
+    expect(await openCode().check()).toMatchObject({ installed: true, version: "2.6.7", login: "unknown" });
+  });
+
   it("shows sign-in, and warns when only the free models work", async () => {
     expect(await openCode().check()).toMatchObject({ installed: true, version: "1.19.6", login: "signed-in", auth: "own" });
     setEnv({ FAKE_MODE: "free" });

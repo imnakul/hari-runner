@@ -4,7 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import { errorMessage } from "./errors.js";
 import { ensurePrivateFolder, readIfExists, writePrivateFile } from "./files.js";
-import { describeIssues, modelNameSchema, providerIdSchema } from "./schemas.js";
+import { describeIssues, effortSchema, modelNameSchema, providerIdSchema } from "./schemas.js";
 import { toOrigin } from "./server/origins.js";
 
 const providerConfigSchema = z.strictObject({
@@ -15,6 +15,8 @@ const providerConfigSchema = z.strictObject({
   path: z.string().min(1).optional(),
   /** Default model for this provider. */
   model: modelNameSchema.optional(),
+  /** How hard it thinks by default. Only Claude, Codex and Command Code take it. */
+  effort: effortSchema.optional(),
 });
 
 export type ProviderConfig = z.infer<typeof providerConfigSchema>;
@@ -51,8 +53,22 @@ const acpProviderSchema = z.strictObject({
 
 export type AcpProviderConfig = z.infer<typeof acpProviderSchema>;
 
-/** A provider the user added. `openai` is any service with an OpenAI-style API, `acp` any coding agent that speaks ACP. */
-const customProviderSchema = z.discriminatedUnion("type", [openAiProviderSchema, acpProviderSchema]);
+/** One more Claude account, with its own sign-in. */
+const claudeAccountSchema = z.strictObject({
+  type: z.literal("claude"),
+  enabled: z.boolean().default(true),
+  label: z.string().min(1).max(60).optional(),
+  model: modelNameSchema.optional(),
+  effort: effortSchema.optional(),
+});
+
+export type ClaudeAccountConfig = z.infer<typeof claudeAccountSchema>;
+
+/**
+ * A provider the user added. `openai` is any service with an OpenAI-style API, `acp` any coding agent
+ * that speaks ACP, and `claude` one more Claude account.
+ */
+const customProviderSchema = z.discriminatedUnion("type", [openAiProviderSchema, acpProviderSchema, claudeAccountSchema]);
 
 export type CustomProviderConfig = z.infer<typeof customProviderSchema>;
 

@@ -3,9 +3,8 @@ import { RunnerError } from "../../errors.js";
 import { classifyMessage } from "../classify.js";
 import type { OutputReader } from "../process.js";
 import { describeStep } from "../steps.js";
-import type { ProviderOutput, StepListener } from "../types.js";
+import type { ProviderOutput, StepListener, TextListener } from "../types.js";
 
-const PROVIDER = "claude";
 
 const initSchema = z.object({
   type: z.literal("system"),
@@ -46,7 +45,16 @@ const resultSchema = z.object({
   api_error_status: z.number().nullish(),
 });
 
-const eventSchema = z.union([initSchema, assistantSchema, rateLimitSchema, resultSchema]);
+/** A piece of the answer. Pieces of its thinking have another type, and are left out. */
+const pieceSchema = z.object({
+  type: z.literal("stream_event"),
+  event: z.object({
+    type: z.literal("content_block_delta"),
+    delta: z.object({ type: z.literal("text_delta"), text: z.string() }),
+  }),
+});
+
+const eventSchema = z.union([pieceSchema, initSchema, assistantSchema, rateLimitSchema, resultSchema]);
 
 function parseEvent(line: string): z.infer<typeof eventSchema> | undefined {
   if (!line.trimStart().startsWith("{")) return undefined;
@@ -68,15 +76,19 @@ function parseEvent(line: string): z.infer<typeof eventSchema> | undefined {
 export class ClaudeOutputReader implements OutputReader {
   private readonly auth: "plan" | "api-key";
   private readonly onStep: StepListener | undefined;
+  private readonly onText: TextListener | undefined;
+  private readonly provider: string;
   private model: string | undefined;
   private errorCode: string | undefined;
   private rateLimit: z.infer<typeof rateLimitSchema>["rate_limit_info"] | undefined;
   private result: z.infer<typeof resultSchema> | undefined;
 
   /** Pass `onStep` for a full agent job. Without it, any tool stops the run. */
-  constructor(auth: "plan" | "api-key", onStep?: StepListener) {
+  constructor(auth: "plan" | "api-key", onStep?: StepListener, onText?: TextListener, provider = "claude") {
+    this.provider = provider;
     this.auth = auth;
     this.onStep = onStep;
+    this.onText = onText;
   }
 
   /** Returns an error when the run must be stopped immediately. */
@@ -84,6 +96,9 @@ export class ClaudeOutputReader implements OutputReader {
     const event = parseEvent(line);
     if (event === undefined) return undefined;
     switch (event.type) {
+      case "stream_event":
+        this.onText?.(event.event.delta.text);
+        return undefined;
       case "system":
         this.model = event.model;
         return this.checkStart(event);
@@ -106,20 +121,20 @@ export class ClaudeOutputReader implements OutputReader {
     const result = this.result;
     if (result === undefined) {
       if (/unknown option/i.test(stderr)) {
-        throw new RunnerError("not_installed", "This Claude Code version is too old. Run `claude update`.", { provider: PROVIDER });
+        throw new RunnerError("not_installed", "This Claude Code version is too old. Run `claude update`.", { provider: this.provider });
       }
-      throw classifyMessage(PROVIDER, stderr || `Claude Code exited with code ${String(exitCode)} and no answer.`);
+      throw classifyMessage(this.provider, stderr || `Claude Code exited with code ${String(exitCode)} and no answer.`);
     }
     if (result.is_error || (result.subtype !== undefined && result.subtype !== "success")) throw this.failure(result);
     if (result.stop_reason === "refusal") {
-      throw new RunnerError("refused", "Claude declined this request.", { provider: PROVIDER });
+      throw new RunnerError("refused", "Claude declined this request.", { provider: this.provider });
     }
     if (result.stop_reason === "max_tokens") {
-      throw new RunnerError("invalid_output", "The answer was cut off because it was too long.", { provider: PROVIDER });
+      throw new RunnerError("invalid_output", "The answer was cut off because it was too long.", { provider: this.provider });
     }
     const text = result.result?.trim() ?? "";
     if (text === "" && result.structured_output === undefined) {
-      throw new RunnerError("invalid_output", "Claude returned an empty answer.", { provider: PROVIDER });
+      throw new RunnerError("invalid_output", "Claude returned an empty answer.", { provider: this.provider });
     }
     const usedExtra = this.auth === "plan" && this.rateLimit?.isUsingOverage === true;
     return {
@@ -134,7 +149,7 @@ export class ClaudeOutputReader implements OutputReader {
   private checkStart(event: z.infer<typeof initSchema>): RunnerError | undefined {
     const tools = event.tools.filter((tool) => tool !== SCHEMA_TOOL);
     if (this.onStep === undefined && (tools.length > 0 || event.mcp_servers.length > 0)) {
-      return new RunnerError("tool_blocked", "Claude Code started with tools switched on, so the job was stopped.", { provider: PROVIDER });
+      return new RunnerError("tool_blocked", "Claude Code started with tools switched on, so the job was stopped.", { provider: this.provider });
     }
     const source = event.apiKeySource;
     if (source === undefined) return undefined;
@@ -142,15 +157,15 @@ export class ClaudeOutputReader implements OutputReader {
     if (this.auth === "plan" && usesKey) {
       return new RunnerError(
         "billing_mismatch",
-        "Claude Code would bill an API key instead of your plan, so the job was stopped. Run `hari-runner login claude` and choose your subscription.",
-        { provider: PROVIDER },
+        `Claude Code would bill an API key instead of your plan, so the job was stopped. Run \`hari-runner login ${this.provider}\` and choose your subscription.`,
+        { provider: this.provider },
       );
     }
     if (this.auth === "api-key" && !usesKey) {
       return new RunnerError(
         "billing_mismatch",
         'Claude is set to "api-key" but ANTHROPIC_API_KEY is not being used, so the job was stopped.',
-        { provider: PROVIDER },
+        { provider: this.provider },
       );
     }
     return undefined;
@@ -160,7 +175,7 @@ export class ClaudeOutputReader implements OutputReader {
     const message = result.result?.trim() || `Claude Code stopped early (${result.subtype ?? "unknown reason"}).`;
     const status = result.api_error_status ?? undefined;
     const make = (code: RunnerError["code"], resetAt?: Date): RunnerError =>
-      new RunnerError(code, message, { provider: PROVIDER, ...(resetAt === undefined ? {} : { resetAt }) });
+      new RunnerError(code, message, { provider: this.provider, ...(resetAt === undefined ? {} : { resetAt }) });
 
     if (this.rateLimit?.status === "rejected") {
       const seconds = this.rateLimit.resetsAt;
@@ -173,6 +188,6 @@ export class ClaudeOutputReader implements OutputReader {
     if (this.errorCode === "invalid_request" || status === 400 || status === 413) return make("invalid_request");
     if (status !== undefined) return make("provider_error");
     if (result.subtype === "error_max_structured_output_retries") return make("invalid_output");
-    return classifyMessage(PROVIDER, message);
+    return classifyMessage(this.provider, message);
   }
 }

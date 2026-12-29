@@ -8,7 +8,7 @@ import { configSchema, type RunnerConfig } from "../src/config.js";
 import { JobEngine } from "../src/jobs/engine.js";
 import { JobStore } from "../src/jobs/store.js";
 import { silentLogger } from "../src/logger.js";
-import type { Provider, ProviderOutput, ProviderRequest, StepListener } from "../src/providers/types.js";
+import type { Provider, ProviderOutput, ProviderRequest, StepListener, TextListener } from "../src/providers/types.js";
 
 export const START = Date.parse("2026-01-05T08:00:00Z"); // a Monday
 export const MINUTE = 60_000;
@@ -29,7 +29,7 @@ export function tempFolder(): string {
   return dir;
 }
 
-type Answer = (request: ProviderRequest, signal: AbortSignal, onStep: StepListener) => Promise<ProviderOutput> | ProviderOutput;
+type Answer = (request: ProviderRequest, signal: AbortSignal, onStep: StepListener, onText?: TextListener) => Promise<ProviderOutput> | ProviderOutput;
 
 export type FakeProvider = Provider & { calls: ProviderRequest[]; answer: Answer };
 
@@ -44,9 +44,9 @@ export function fakeProvider(id: string, answer: Answer = () => say(`${id} answe
     calls: [],
     answer,
     check: () => Promise.resolve({ id, label: id, auth: "plan", agent: true, installed: true, login: "signed-in", warnings: [] }),
-    generate: async (request, signal, onStep) => {
+    generate: async (request, signal, onStep, onText) => {
       provider.calls.push(request);
-      return provider.answer(request, signal, onStep);
+      return provider.answer(request, signal, onStep, onText);
     },
     loginCommand: () => undefined,
   };

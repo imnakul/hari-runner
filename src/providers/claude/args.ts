@@ -24,15 +24,19 @@ const KEPT_VARIABLES = new Set([
  * Environment for Claude Code. An allowlist, because a runner started from inside a Claude Code
  * session inherits dozens of variables that change how the new process signs in and behaves.
  * In plan mode every `ANTHROPIC_*` variable goes too, as those redirect requests or billing.
+ *
+ * `accountFolder` is where an extra account keeps its sign-in. A login token in the environment would win over it.
  */
-export function claudeEnvironment(auth: "plan" | "api-key"): NodeJS.ProcessEnv {
-  return Object.fromEntries(
+export function claudeEnvironment(auth: "plan" | "api-key", accountFolder?: string): NodeJS.ProcessEnv {
+  const kept = Object.fromEntries(
     Object.entries(process.env).filter(([name]) => {
       const key = name.toUpperCase();
+      if (accountFolder !== undefined && (key === "CLAUDE_CONFIG_DIR" || key === "CLAUDE_CODE_OAUTH_TOKEN")) return false;
       if (key.startsWith("CLAUDE")) return KEPT_VARIABLES.has(key);
       return auth === "api-key" || !key.startsWith("ANTHROPIC_");
     }),
   );
+  return accountFolder === undefined ? kept : { ...kept, CLAUDE_CONFIG_DIR: accountFolder };
 }
 
 const output = ["--print", "--output-format", "stream-json", "--verbose", "--no-session-persistence"] as const;
@@ -50,10 +54,17 @@ export function claudeInput(prompt: string, files: ProviderRequest["files"]): st
   return `${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`;
 }
 
+/** Asks Claude Code to say hello, which includes its models. No AI is called, so it costs nothing. */
+export const CLAUDE_HELLO = {
+  args: ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", ""],
+  stdin: `${JSON.stringify({ type: "control_request", request_id: "models", request: { subtype: "initialize" } })}\n`,
+};
+
 function requestArgs(request: ProviderRequest): string[] {
   return [
     ...(request.files === undefined ? [] : ["--input-format", "stream-json"]),
     ...(request.model === undefined ? [] : ["--model", request.model]),
+    ...(request.effort === undefined ? [] : ["--effort", request.effort]),
     ...(request.schema === undefined ? [] : ["--json-schema", JSON.stringify(request.schema)]),
   ];
 }
@@ -76,9 +87,10 @@ export function buildClaudeAgentArgs(request: ProviderRequest, systemPromptFile:
  * and none of the user's hooks, settings or CLAUDE.md.
  * Based on MonoCode's `buildClaudeSpawnArgs` (see NOTICE).
  */
-export function buildClaudeArgs(request: ProviderRequest, systemPromptFile: string): string[] {
+export function buildClaudeArgs(request: ProviderRequest, systemPromptFile: string, inPieces = false): string[] {
   return [
     ...output,
+    ...(inPieces ? ["--include-partial-messages"] : []),
     "--tools", "",
     "--strict-mcp-config",
     "--mcp-config", JSON.stringify({ mcpServers: {} }),

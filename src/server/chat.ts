@@ -43,6 +43,8 @@ export const chatRequestSchema = z.object({
   fallback: z.unknown().optional(),
   agentFolder: z.unknown().optional(),
   timeoutSeconds: z.unknown().optional(),
+  // OpenAI's two lowest levels exist nowhere else.
+  reasoning_effort: z.unknown().transform((effort) => (effort === "none" || effort === "minimal" ? "low" : effort)).optional(),
 });
 
 export type ChatRequest = z.infer<typeof chatRequestSchema>;
@@ -130,6 +132,7 @@ export function toGenerateRequest(chat: ChatRequest, providers: readonly string[
     ...(schema === undefined ? {} : { schema }),
     ...(chat.fallback === undefined ? {} : { fallback: chat.fallback }),
     ...(chat.agentFolder === undefined ? {} : { agentFolder: chat.agentFolder }),
+    ...(chat.reasoning_effort === undefined || chat.reasoning_effort === null ? {} : { effort: chat.reasoning_effort }),
     ...(chat.timeoutSeconds === undefined ? {} : { timeoutSeconds: chat.timeoutSeconds }),
   });
   if (!parsed.success) throw new RunnerError("invalid_request", describeIssues(parsed.error));

@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { RunnerError, toRunnerError } from "../errors.js";
-import type { JobEngine } from "../jobs/engine.js";
+import type { AnswerListener, JobEngine } from "../jobs/engine.js";
 import type { Logger } from "../logger.js";
 import { describeIssues, type GenerateResult } from "../schemas.js";
 import { chatRequestSchema, toGenerateRequest, UnknownModelError } from "./chat.js";
@@ -61,16 +61,66 @@ function completion(answer: Answer): Record<string, unknown> {
   };
 }
 
-/** The coding tools give the answer in one go, so the stream has the whole text in one piece. */
-function streamEvents(answer: Answer): unknown[] {
-  const base = { id: `chatcmpl-${answer.jobId}`, object: "chat.completion.chunk", created: nowInSeconds(), model: modelOf(answer) };
-  return [
-    { ...base, choices: [{ index: 0, delta: { role: "assistant", content: contentOf(answer) }, finish_reason: null }] },
-    { ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], ...extrasOf(answer) },
-  ];
+/**
+ * Turns an answer into OpenAI's stream events. Some providers hand it over in pieces while they write.
+ * The others give it in one go, and then it is one piece at the end.
+ */
+class AnswerStream {
+  private readonly created = nowInSeconds();
+  private readonly waiting: unknown[] = [];
+  private sent = "";
+  private deliver: ((event: unknown) => void) | undefined;
+  /** Settles when the first piece is there. */
+  readonly started: Promise<void>;
+  private markStarted: () => void = () => undefined;
+
+  constructor() {
+    this.started = new Promise((resolve) => { this.markStarted = resolve; });
+  }
+
+  readonly add: AnswerListener = (piece, { jobId, provider }) => {
+    // The finished answer has no space around it, so the first piece should not have any either.
+    const text = this.sent === "" ? piece.trimStart() : piece;
+    if (text === "") return;
+    this.sendText(text, jobId, provider);
+    this.markStarted();
+  };
+
+  /** Hand over what is there already, and from now on every event at once. */
+  open(deliver: (event: unknown) => void): void {
+    this.waiting.splice(0).forEach(deliver);
+    this.deliver = deliver;
+  }
+
+  finish(answer: Answer): void {
+    const whole = contentOf(answer);
+    if (whole.startsWith(this.sent)) {
+      const rest = whole.slice(this.sent.length);
+      if (rest !== "") this.sendText(rest, answer.jobId, modelOf(answer));
+    } else if (!this.sent.trimEnd().endsWith(whole)) {
+      // The provider lost its connection and began again, so the pieces are not the answer it finished with.
+      throw new RunnerError("provider_error", "The answer was started over halfway. Please ask again.", { provider: answer.provider });
+    }
+    this.send({ ...this.base(answer.jobId, modelOf(answer)), choices: [{ index: 0, delta: {}, finish_reason: "stop" }], ...extrasOf(answer) });
+  }
+
+  private sendText(content: string, jobId: string, model: string): void {
+    const delta = this.sent === "" ? { role: "assistant", content } : { content };
+    this.sent += content;
+    this.send({ ...this.base(jobId, model), choices: [{ index: 0, delta, finish_reason: null }] });
+  }
+
+  private base(jobId: string, model: string): Record<string, unknown> {
+    return { id: `chatcmpl-${jobId}`, object: "chat.completion.chunk", created: this.created, model };
+  }
+
+  private send(event: unknown): void {
+    if (this.deliver === undefined) this.waiting.push(event);
+    else this.deliver(event);
+  }
 }
 
-function streamResponse(answering: Promise<Answer>, onClosed: () => void, logger: Logger): Response {
+function streamResponse(answering: Promise<Answer>, pieces: AnswerStream, onClosed: () => void, logger: Logger): Response {
   const encoder = new TextEncoder();
   let keepAlive: NodeJS.Timeout | undefined;
   let open = true;
@@ -86,12 +136,11 @@ function streamResponse(answering: Promise<Answer>, onClosed: () => void, logger
         open = false;
       };
       send(": waiting for the answer");
+      pieces.open((event) => { send(`data: ${JSON.stringify(event)}`); });
       keepAlive = setInterval(() => { send(": still working"); }, KEEP_ALIVE_MS);
       answering
-        .then(
-          (answer) => { streamEvents(answer).forEach((event) => { send(`data: ${JSON.stringify(event)}`); }); },
-          (error: unknown) => { send(`data: ${JSON.stringify({ error: describeFailure(error, logger).error })}`); },
-        )
+        .then((answer) => { pieces.finish(answer); })
+        .catch((error: unknown) => { send(`data: ${JSON.stringify({ error: describeFailure(error, logger).error })}`); })
         .finally(end);
     },
     cancel() {
@@ -130,17 +179,20 @@ export function createOpenAiRoutes(engine: JobEngine, logger: Logger): Hono {
 
     // Closing the connection cancels the job, so an abandoned request does not use up the plan.
     const closed = new AbortController();
-    const answering = engine.generate(request, AbortSignal.any([context.req.raw.signal, closed.signal]));
-    if (chat.data.stream !== true) return context.json(completion(await answering));
+    const signal = AbortSignal.any([context.req.raw.signal, closed.signal]);
+    if (chat.data.stream !== true) return context.json(completion(await engine.generate(request, signal)));
+
+    const pieces = new AnswerStream();
+    const answering = engine.generate(request, signal, pieces.add);
 
     let timer: NodeJS.Timeout | undefined;
     const slow = new Promise<void>((resolve) => { timer = setTimeout(resolve, FAST_FAILURE_MS); });
     try {
-      await Promise.race([answering, slow]);
+      await Promise.race([answering, pieces.started, slow]);
     } finally {
       clearTimeout(timer);
     }
-    return streamResponse(answering, () => { closed.abort(); }, logger);
+    return streamResponse(answering, pieces, () => { closed.abort(); }, logger);
   });
 
   return routes;

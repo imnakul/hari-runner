@@ -136,6 +136,48 @@ describe("streaming", () => {
     expect(chunks.at(-1)?.choices[0]?.finish_reason).toBe("stop");
   });
 
+  const read = async (response: Response): Promise<string[]> =>
+    (await response.text()).split("\n\n").filter((line) => line.startsWith("data: {")).map((line) => {
+      const parsed = z.union([chunkSchema, z.object({ error: z.object({ code: z.string() }) })]).parse(JSON.parse(line.slice(6)));
+      return "error" in parsed ? `error: ${parsed.error.code}` : (parsed.choices[0]?.delta.content ?? parsed.choices[0]?.finish_reason ?? "");
+    });
+
+  it("sends each piece while the answer is still being written", async () => {
+    let finish = (): void => undefined;
+    const { runner } = await start(async (_request, _signal, _onStep, onText) => {
+      onText?.("\n");
+      onText?.(" Hot");
+      await new Promise<void>((resolve) => { finish = resolve; });
+      onText?.(" chai");
+      onText?.("\n");
+      return say("Hot chai");
+    });
+    // The response only arrives this early because the first piece is there.
+    const response = await chat(runner, { messages: [user("hi")], stream: true });
+    finish();
+    expect(await read(response)).toEqual(["Hot", " chai", "\n", "stop"]);
+  });
+
+  it.each(["provider_error", "limit_reached", "tool_blocked"] as const)("does not start over after %s once text was sent", async (code) => {
+    const { runner, claude, codex } = await start((_request, _signal, _onStep, onText) => {
+      onText?.("Hot");
+      throw new RunnerError(code, "Broke off.");
+    }, { fallback: ["codex"] });
+    expect(await read(await chat(runner, { messages: [user("hi")], stream: true }))).toEqual(["Hot", `error: ${code}`]);
+    expect([claude.calls.length, codex.calls.length]).toEqual([1, 0]);
+  });
+
+  it("says so when the pieces are not the answer it ended with", async () => {
+    const { runner } = await start((_request, _signal, _onStep, onText) => { onText?.("Hot ch"); return say("Cold coffee"); });
+    expect(await read(await chat(runner, { messages: [user("hi")], stream: true }))).toEqual(["Hot ch", "error: provider_error"]);
+  });
+
+  it("keeps JSON in one piece, because it is checked first", async () => {
+    const { runner } = await start((_request, _signal, _onStep, onText) => { onText?.("{"); return say('{"n":1}'); });
+    const response = await chat(runner, { messages: [user("hi")], stream: true, response_format: { type: "json_schema", json_schema: { name: "x", schema: { type: "object" } } } });
+    expect(await read(response)).toEqual(['{"n":1}', "stop"]);
+  });
+
   it("reports a late failure inside the stream", async () => {
     const { runner } = await start(async () => {
       await new Promise((resolve) => setTimeout(resolve, 5_500));

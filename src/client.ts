@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   generateResultSchema,
   jobSchema,
+  modelListSchema,
   providerStatusSchema,
   scheduleSchema,
   type GenerateRequest,
@@ -9,6 +10,7 @@ import {
   type Job,
   type JobRequest,
   type JobStatus,
+  type ModelList,
   type ProviderStatus,
   type Schedule,
   type ScheduleRequest,
@@ -81,6 +83,8 @@ export type HariRunnerClient = {
   setScheduleEnabled: (id: string, enabled: boolean) => Promise<Schedule>;
   deleteSchedule: (id: string) => Promise<void>;
   providers: () => Promise<ProviderStatus[]>;
+  /** The models of one provider, and the effort levels of each. */
+  listModels: (provider: string) => Promise<ModelList>;
   resumeProvider: (id: string) => Promise<void>;
 };
 
@@ -141,6 +145,7 @@ export function createClient({ token, url = "http://127.0.0.1:4777" }: ClientOpt
     setScheduleEnabled: (id, enabled) => call(scheduleSchema, "PATCH", byId("schedules", id), { enabled }),
     deleteSchedule: async (id) => { await call(okSchema, "DELETE", byId("schedules", id)); },
     providers: async () => (await call(z.object({ providers: z.array(providerStatusSchema) }), "GET", "/v1/providers")).providers,
+    listModels: (id) => call(modelListSchema, "GET", byId("providers", id, "/models")),
     resumeProvider: async (id) => { await call(okSchema, "POST", byId("providers", id, "/resume")); },
   };
 }

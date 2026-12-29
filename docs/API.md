@@ -12,6 +12,7 @@ Authorization: Bearer <output of `hari-runner token`>
 | --- | --- |
 | `GET /v1/health` | Is it running? Needs no token |
 | `GET /v1/providers` | Shows what is installed, signed in or on hold |
+| `GET /v1/providers/:id/models` | The models it offers: `{"models": [{"id", "label", "efforts"}], "model", "effort"}`. The last two are your defaults, or `null`. `efforts` is empty when it cannot be chosen, and `models` when the tool gives no list. A model may also have `free: true`, when its tool says it costs nothing, and `usual: true`, when it is used if nobody names one |
 | `POST /v1/providers/:id/resume` | Tries a provider that is on hold again now |
 | `POST /v1/generate` | Runs a prompt and waits for the answer |
 | `POST /v1/chat/completions` | The same in OpenAI's format. See [below](#openai-style-api) |
@@ -25,6 +26,11 @@ Authorization: Bearer <output of `hari-runner token`>
 | `GET /v1/schedules` | Lists schedules |
 | `PATCH /v1/schedules/:id` | Pauses or resumes: `{"enabled": false}` |
 | `DELETE /v1/schedules/:id` | Deletes a schedule and cancels its unfinished jobs |
+| `GET /v1/startup` | Does it start when you sign in to your computer? `{"enabled": true}` |
+| `PATCH /v1/startup` | Turns that on or off: `{"enabled": false}` |
+| `POST /v1/stop` | Stops hari-runner. Unfinished jobs continue next time |
+
+The last three give 404 when hari-runner is running inside another app.
 
 ## Request fields
 
@@ -37,6 +43,7 @@ For `generate`, `jobs`, and `request` inside a schedule. Unknown fields are refu
 | `provider` | `claude`, `codex`, `antigravity`, `opencode`, `command-code`, or one you added. Default: `defaultProvider` in the settings |
 | `fallback` | Providers it may switch to, in order. Default: `fallback` in the settings |
 | `model` | Model name for `provider`. Fallback providers use their own default |
+| `effort` | How hard it should think, such as `"low"` or `"high"`. Only for `provider`, not for fallbacks. See `/v1/providers/:id/models` for what a model takes. A provider without this setting ignores it and adds a warning |
 | `schema` | JSON Schema with `"type": "object"`, up to 6,000 characters. The answer is checked against it |
 | `agentFolder` | Turns on full agent mode in this folder. A full path, inside a folder allowed with `hari-runner allow` |
 | `attachments` | Images and documents. See [below](#attachments) |
@@ -102,14 +109,15 @@ Base URL: `http://127.0.0.1:4777/v1`. API key: the output of `hari-runner token`
 | `model` | `claude` uses that provider with its usual model, `claude/sonnet` an exact one. `default` uses `defaultProvider`. An unknown name gives 404 `model_not_found` |
 | `messages` | Text, `image_url` with a data URL, and `file` with `file_data`. Web addresses and uploaded files (`file_id`) are refused. `system` and `developer` messages become the instructions |
 | `response_format` | `json_object` and `json_schema` work. The answer is checked, and `content` holds only the JSON |
-| `stream` | Works, but the whole answer arrives in one piece at the end |
+| `reasoning_effort` | The same as `effort` above. `none` and `minimal` count as `low` |
+| `stream` | Works. Claude's text arrives while it is being written. Other providers, agent jobs and JSON answers arrive in one piece at the end |
 | `agentFolder`, `fallback`, `timeoutSeconds` | hari-runner's own fields, as above |
 | `temperature`, `max_tokens`, `stop`, `seed` and similar | Accepted, but have no effect. The coding tools have no such settings |
 | `tools`, audio, `n` above 1 | Refused with 400 |
 
 The answer has an extra `hari_runner` part with `provider`, `jobId`, `warnings` and `steps`. There is no `usage`, because the tools do not all report it. Only chat completions exist: no embeddings, and no Responses API.
 
-Errors have the same codes and statuses as below. When a stream has already started, the error arrives as an event inside it.
+Errors have the same codes and statuses as below. When a stream has already started, the error arrives as an event inside it. Once some of the text has been sent, a failed answer is not tried again, so you never get the same text twice.
 
 ## A job
 

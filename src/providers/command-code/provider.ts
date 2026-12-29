@@ -6,6 +6,8 @@ import { createWorkFolder, environmentWithout, findExecutable, presentVariables,
 import { composePrompt } from "../prompt.js";
 import type { LoginCommand, Provider, ProviderCheck, ProviderOutput, ProviderRequest, StepListener } from "../types.js";
 import { CommandCodeOutputReader } from "./protocol.js";
+import type { ModelOption } from "../../schemas.js";
+import { readCommandCodeModels } from "../models.js";
 
 /** Never `cmd`, the short name on macOS and Linux: on Windows that is the system's own shell. */
 const PROGRAM_NAMES = ["cmdc", "commandcode", "command-code"] as const;
@@ -19,7 +21,7 @@ const DENY_ALL_TOOLS = { permissions: { deny: ["*"] } };
  * Arguments for one job. Based on MonoCode's Command Code provider (see NOTICE).
  * Without `--yolo`, Command Code itself refuses to change files or run commands.
  */
-export function buildCommandCodeArgs(isAgent: boolean, model?: string): string[] {
+export function buildCommandCodeArgs(isAgent: boolean, model?: string, effort?: string): string[] {
   return [
     "-p",
     "--output-format", "json",
@@ -28,6 +30,7 @@ export function buildCommandCodeArgs(isAgent: boolean, model?: string): string[]
     "--no-session",
     ...(isAgent ? ["--yolo", "--trust"] : ["--safe-mode", "--no-skills", "--no-plugins"]),
     ...(model === undefined ? [] : ["--model", model]),
+    ...(effort === undefined ? [] : ["--effort", effort]),
   ];
 }
 
@@ -37,12 +40,15 @@ export class CommandCodeProvider implements Provider {
   readonly label = "Command Code";
   readonly supportsAgent = true;
   readonly files = { images: false, pdfs: false };
+  readonly takesEffort = true;
   readonly model: string | undefined;
+  readonly effort: string | undefined;
   private readonly config: ProviderConfig;
 
   constructor(config: ProviderConfig) {
     this.config = config;
     this.model = config.model;
+    this.effort = config.effort;
   }
 
   async check(): Promise<ProviderCheck> {
@@ -78,7 +84,7 @@ export class CommandCodeProvider implements Provider {
       const output = await runWithReader(
         {
           file,
-          args: buildCommandCodeArgs(isAgent, model),
+          args: buildCommandCodeArgs(isAgent, model, request.effort ?? this.effort),
           env: this.environment(),
           cwd: request.agentFolder ?? folder.dir,
           stdin: composePrompt(request),
@@ -95,6 +101,11 @@ export class CommandCodeProvider implements Provider {
   loginCommand(): LoginCommand | undefined {
     const file = this.findBinary();
     return file === undefined ? undefined : { file, args: ["login"], env: this.environment() };
+  }
+
+  async listModels(): Promise<ModelOption[]> {
+    const file = this.findBinary();
+    return file === undefined ? [] : readCommandCodeModels((await queryProgram(file, ["--list-models"], this.environment())).stdout);
   }
 
   private findBinary(): string | undefined {

@@ -99,8 +99,8 @@ export class OpenCodeOutputReader implements OutputReader {
     // For some problems the answer only says "check the logs", and the log has the reason.
     const missingModel = /ProviderModelNotFoundError: ([^"\\\n]*)/.exec(stderr)?.[1];
     if (missingModel !== undefined) return new RunnerError("model_unavailable", missingModel, { provider: PROVIDER });
-    if (/unknown (?:argument|option)/i.test(stderr)) {
-      return new RunnerError("not_installed", "This OpenCode version is too old. Run `opencode upgrade`.", { provider: PROVIDER });
+    if (/unknown (?:argument|option)|unrecognized flag/i.test(stderr)) {
+      return new RunnerError("not_installed", "This OpenCode version does not fit hari-runner. It needs OpenCode 1, version 1.19 or newer.", { provider: PROVIDER });
     }
     if (this.failure === undefined) {
       // Tools are reported only once they finish, so a crash may have cut one off.

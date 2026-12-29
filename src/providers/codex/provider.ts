@@ -16,6 +16,8 @@ import {
 import { composePrompt } from "../prompt.js";
 import type { LoginCommand, Provider, ProviderCheck, ProviderOutput, ProviderRequest, StepListener } from "../types.js";
 import { CodexOutputReader } from "./protocol.js";
+import type { ModelOption } from "../../schemas.js";
+import { readCodexModels } from "../models.js";
 
 const API_KEY_VARIABLES = ["CODEX_API_KEY", "OPENAI_API_KEY"] as const;
 const PLAN_BLOCKED_VARIABLES = [...API_KEY_VARIABLES, "CODEX_ACCESS_TOKEN", "OPENAI_BASE_URL"] as const;
@@ -50,7 +52,7 @@ const imageArgs = (images: readonly string[]): string[] => images.flatMap((file)
  * ignore the user's config and MCP servers, and it leaves nothing in the user's Codex history.
  * `test/codex.test.ts` attacks the real Codex to check the lock.
  */
-export function buildCodexArgs(model?: string, images: readonly string[] = []): string[] {
+export function buildCodexArgs(model?: string, images: readonly string[] = [], effort?: string): string[] {
   return [
     "exec",
     ...imageArgs(images),
@@ -66,6 +68,7 @@ export function buildCodexArgs(model?: string, images: readonly string[] = []): 
     "--config", 'approval_policy="never"',
     "--config", "project_doc_max_bytes=0",
     ...(model === undefined ? [] : ["--model", model]),
+    ...(effort === undefined ? [] : ["--effort", effort]),
     // Read the prompt from stdin.
     "-",
   ];
@@ -75,7 +78,7 @@ export function buildCodexArgs(model?: string, images: readonly string[] = []): 
  * Arguments for full agent mode. Nobody is there to answer permission questions, so all are allowed.
  * The user's own config and MCP servers apply, but requests always go to OpenAI, so to the chosen plan or key.
  */
-export function buildCodexAgentArgs(model?: string, images: readonly string[] = []): string[] {
+export function buildCodexAgentArgs(model?: string, images: readonly string[] = [], effort?: string): string[] {
   return [
     "exec",
     ...imageArgs(images),
@@ -85,6 +88,7 @@ export function buildCodexAgentArgs(model?: string, images: readonly string[] = 
     "--dangerously-bypass-approvals-and-sandbox",
     "--config", 'model_provider="openai"',
     ...(model === undefined ? [] : ["--model", model]),
+    ...(effort === undefined ? [] : ["--effort", effort]),
     "-",
   ];
 }
@@ -97,7 +101,9 @@ export class CodexProvider implements Provider {
   readonly label = "Codex";
   readonly supportsAgent = true;
   readonly files = { images: true, pdfs: false };
+  readonly takesEffort = true;
   readonly model: string | undefined;
+  readonly effort: string | undefined;
   private readonly config: ProviderConfig;
   private readonly apiKeyHome: string;
 
@@ -105,6 +111,7 @@ export class CodexProvider implements Provider {
   constructor(config: ProviderConfig, home: string) {
     this.config = config;
     this.model = config.model;
+    this.effort = config.effort;
     // Key mode gets its own Codex folder, so it can neither use nor replace the saved ChatGPT login.
     this.apiKeyHome = path.join(home, "codex-api-key");
   }
@@ -145,6 +152,7 @@ export class CodexProvider implements Provider {
     signal.throwIfAborted();
 
     const model = request.model ?? this.model;
+    const effort = request.effort ?? this.effort;
     const isAgent = request.agentFolder !== undefined;
     const folder = createWorkFolder();
     try {
@@ -152,7 +160,7 @@ export class CodexProvider implements Provider {
       const output = await runWithReader(
         {
           file: codex.file,
-          args: [...codex.args, ...(isAgent ? buildCodexAgentArgs(model, images) : buildCodexArgs(model, images))],
+          args: [...codex.args, ...(isAgent ? buildCodexAgentArgs(model, images, effort) : buildCodexArgs(model, images, effort))],
           env: this.environment(),
           cwd: request.agentFolder ?? folder.dir,
           stdin: composePrompt(request),
@@ -170,6 +178,11 @@ export class CodexProvider implements Provider {
     const codex = this.findCodex();
     if (codex === undefined) return undefined;
     return { file: codex.file, args: [...codex.args, "login"], env: environmentWithout(PLAN_BLOCKED_VARIABLES) };
+  }
+
+  async listModels(): Promise<ModelOption[]> {
+    const codex = this.findCodex();
+    return codex === undefined ? [] : readCodexModels((await this.query(codex, ["debug", "models"])).stdout);
   }
 
   /** A saved API-key login would be billed per use, so stop before sending anything. */

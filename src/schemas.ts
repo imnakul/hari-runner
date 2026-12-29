@@ -9,6 +9,9 @@ export const providerIdSchema = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/);
 /** Letters, digits and `. : / [ ] @ + ~ - _`. Anything else could be misread on a Windows command line. */
 export const modelNameSchema = z.string().regex(/^[A-Za-z0-9~@][\w.:/[\]@+~-]{0,149}$/, "model contains unsupported characters");
 
+/** How hard a model thinks, such as `low` or `high`. Every provider has its own levels. */
+export const effortSchema = z.string().regex(/^[a-z][a-z-]{0,19}$/, "effort must be one word, such as low, medium or high");
+
 const outputSchemaSchema = z
   .record(z.string(), z.unknown())
   .refine((schema) => schema["type"] === "object", 'schema must have "type": "object" at the top level')
@@ -49,6 +52,8 @@ export const generateRequestSchema = z.strictObject({
   fallback: z.array(providerIdSchema).max(5).optional(),
   /** Model for the main provider. Fallback providers use their own default. */
   model: modelNameSchema.optional(),
+  /** How hard the model thinks. Only for the main provider, and only if it has levels. */
+  effort: effortSchema.optional(),
   /** JSON Schema. When set, the answer is parsed, checked against it and returned as `json`. */
   schema: outputSchemaSchema.optional(),
   /**
@@ -167,6 +172,30 @@ export const providerStatusSchema = z.object({
 });
 
 export type ProviderStatus = z.infer<typeof providerStatusSchema>;
+
+const modelOptionSchema = z.object({
+  /** What to send as `model`. */
+  id: z.string(),
+  label: z.string(),
+  /** Its levels for `effort`, lowest first. Empty when it has none, or its provider does not say. */
+  efforts: z.array(z.string()),
+  /** Costs nothing to use, as its provider says. Left out when it doesn't say. */
+  free: z.literal(true).optional(),
+  /** Used when neither the request nor the settings name one. Left out when the provider doesn't say. */
+  usual: z.literal(true).optional(),
+});
+
+export type ModelOption = z.infer<typeof modelOptionSchema>;
+
+/** What a provider offers. The list is empty when it cannot be read, but naming a model still works. */
+export const modelListSchema = z.object({
+  models: z.array(modelOptionSchema),
+  /** What it uses when a request names none. `null` means that the provider decides. */
+  model: z.string().nullable(),
+  effort: z.string().nullable(),
+});
+
+export type ModelList = z.infer<typeof modelListSchema>;
 
 /** First validation problem as one readable line. */
 export function describeIssues(error: z.ZodError): string {

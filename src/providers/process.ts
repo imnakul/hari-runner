@@ -222,10 +222,11 @@ export async function runWithReader(options: Omit<RunOptions, "onLine" | "onErro
 export type QueryResult = { stdout: string; output: string; exitCode: number | null };
 
 /** Ask a program something quick, such as its version. A failure or timeout gives an empty answer. */
-export async function queryProgram(file: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs = 20_000): Promise<QueryResult> {
+export async function queryProgram(file: string, args: string[], env: NodeJS.ProcessEnv, options: { stdin?: string; timeoutMs?: number } = {}): Promise<QueryResult> {
+  const { stdin, timeoutMs = 20_000 } = options;
   const folder = createWorkFolder();
   try {
-    const outcome = await runProcess({ file, args, env, cwd: folder.dir, signal: AbortSignal.timeout(timeoutMs) });
+    const outcome = await runProcess({ file, args, env, cwd: folder.dir, signal: AbortSignal.timeout(timeoutMs), ...(stdin === undefined ? {} : { stdin }) });
     return { stdout: outcome.stdout, output: `${outcome.stdout}\n${outcome.stderr}`, exitCode: outcome.exitCode };
   } catch {
     return { stdout: "", output: "", exitCode: null };

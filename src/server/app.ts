@@ -11,6 +11,7 @@ import { describeIssues, generateRequestSchema, jobRequestSchema, jobStatusSchem
 import { VERSION } from "../version.js";
 import { retryAfter, STATUS_BY_CODE, type ErrorStatus } from "./errors.js";
 import { createOpenAiRoutes } from "./openai.js";
+import type { Startup } from "../startup.js";
 import { toOrigin } from "./origins.js";
 
 const MEGABYTE = 1024 * 1024;
@@ -23,11 +24,20 @@ const listQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),
 });
 
+/** What an allowed app may do with hari-runner itself. */
+export type RunnerControl = {
+  stop: () => void;
+  startup: Startup;
+};
+
+const STOP_DELAY_MS = 100;
+
 export type AppOptions = {
   engine: JobEngine;
   token: string;
   allowedOrigins: readonly string[];
   logger: Logger;
+  control?: RunnerControl | undefined;
 };
 
 /** Hashing first makes both sides the same length, which a constant-time comparison needs. */
@@ -61,8 +71,13 @@ function notFound(context: Context, what: string): Response {
   return errorResponse(context, 404, { code: "not_found", message: `No ${what} with this id.` });
 }
 
+/** An app that has hari-runner built in decides itself when it runs. */
+function notHere(context: Context): Response {
+  return errorResponse(context, 404, { code: "not_found", message: "This hari-runner is part of another app, which starts and stops it." });
+}
+
 /** The local HTTP API. See docs/API.md. */
-export function createApp({ engine, token, allowedOrigins, logger }: AppOptions): Hono {
+export function createApp({ engine, token, allowedOrigins, logger, control }: AppOptions): Hono {
   const origins = new Set(allowedOrigins.flatMap((address) => toOrigin(address) ?? []));
   const app = new Hono();
 
@@ -112,9 +127,26 @@ export function createApp({ engine, token, allowedOrigins, logger }: AppOptions)
   app.route("/v1", createOpenAiRoutes(engine, logger));
 
   app.get("/v1/providers", async (context) => context.json({ providers: await engine.checkProviders() }));
+  app.get("/v1/providers/:id/models", async (context) => {
+    const list = await engine.listModels(context.req.param("id"));
+    return list ? context.json(list) : notFound(context, "provider");
+  });
   app.post("/v1/providers/:id/resume", (context) =>
     engine.resumeProvider(context.req.param("id")) ? context.json({ ok: true }) : notFound(context, "provider"),
   );
+
+  app.post("/v1/stop", (context) => {
+    if (control === undefined) return notHere(context);
+    // Leave time for this answer to arrive first.
+    setTimeout(control.stop, STOP_DELAY_MS);
+    return context.json({ ok: true });
+  });
+  app.get("/v1/startup", async (context) => (control === undefined ? notHere(context) : context.json({ enabled: await control.startup.isOn() })));
+  app.patch("/v1/startup", async (context) => {
+    if (control === undefined) return notHere(context);
+    await control.startup.set((await readBody(context, z.strictObject({ enabled: z.boolean() }))).enabled);
+    return context.json({ enabled: await control.startup.isOn() });
+  });
 
   app.post("/v1/generate", async (context) => {
     const request = await readBody(context, generateRequestSchema);

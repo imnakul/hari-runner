@@ -2,13 +2,16 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { spawn } from "cross-spawn";
-import { add, allow, askForKey, customEntry, disallow, remove } from "./settings-commands.js";
+import { startInBackground, stopRunning } from "./background.js";
+import { add, allow, askForKey, connect as allowAddress, customEntry, disallow, disconnect, remove } from "./settings-commands.js";
 import { createClient, HariRunnerError, type GenerateRequest, type GenerateResult, type HariRunnerClient } from "./client.js";
 import { initialise, loadConfig, runnerPaths } from "./config.js";
 import { errorMessage } from "./errors.js";
 import { createProviders } from "./providers/index.js";
 import type { Provider, ProviderCheck } from "./providers/types.js";
 import { startRunner } from "./runner.js";
+import { runStarter } from "./starter.js";
+import { createStartup } from "./startup.js";
 import { print, printError } from "./terminal.js";
 import { VERSION } from "./version.js";
 
@@ -21,13 +24,20 @@ Run your AI subscription anywhere: in your scripts, apps or own product. No API 
   hari-runner login <provider>   Sign in with the provider's own login page, or save an API key
   hari-runner doctor [--test]    Check everything. --test sends one short prompt to each provider
   hari-runner start              Start the runner. Keep it open while jobs should run
-  hari-runner ask "<prompt>"     Try a prompt. Options: --provider <id> --model <name> --folder <folder>
+                                 --background starts it without a window
+  hari-runner stop               Stop it. Unfinished jobs continue next time
+  hari-runner startup on|off     Start it by itself when you sign in to this computer
+  hari-runner ask "<prompt>"     Try a prompt. Options: --provider <id> --model <name> --effort <level>
+                                 --folder <folder>
                                  --file <file> (an image or document, can be repeated)
   hari-runner token              Print the token your app needs
+  hari-runner connect <address>  Let a web page or browser extension use the runner. An extension may also start it
+  hari-runner disconnect <address>  Take that back
 
 More providers
   hari-runner add                List the services and agents you can add
   hari-runner add <name>         Add one. Options: --model <name> --url <address> --command "<program>" --no-key
+  hari-runner add <name> --claude --label "<label>"  Add another Claude account
   hari-runner remove <name>      Remove it, or switch off a built-in one
 
 Full agent mode (off until you allow a folder)
@@ -48,6 +58,10 @@ export async function main(argv: string[]): Promise<number> {
         test: { type: "boolean" },
         provider: { type: "string", short: "p" },
         model: { type: "string", short: "m" },
+        effort: { type: "string" },
+        background: { type: "boolean" },
+        claude: { type: "boolean" },
+        label: { type: "string" },
         folder: { type: "string" },
         file: { type: "string", short: "f", multiple: true },
         url: { type: "string" },
@@ -62,7 +76,13 @@ export async function main(argv: string[]): Promise<number> {
       case "setup": return await setup();
       case "doctor": return await doctor(values.test === true);
       case "login": return await login(argument);
-      case "start": return await start();
+      case "start": return values.background === true ? await startHidden() : await start();
+      case "stop": return await stop();
+      case "startup": return await startup(argument);
+      case "connect": return await allowAddress(runnerPaths(), argument);
+      case "disconnect": return await disconnect(runnerPaths(), argument);
+      // Run by the browser, never by hand.
+      case "starter": await runStarter(runnerPaths()); return 0;
       case "ask": return await ask(argument, values);
       case "add": return await add(runnerPaths(), argument, values);
       case "remove": return remove(runnerPaths(), argument);
@@ -185,19 +205,44 @@ async function resumeJobs(provider: string): Promise<number> {
   return 0;
 }
 
+async function startHidden(): Promise<number> {
+  const outcome = await startInBackground(runnerPaths());
+  print(outcome === "started" ? "hari-runner is running in the background. Stop it with `hari-runner stop`." : "hari-runner is already running.");
+  return 0;
+}
+
+async function stop(): Promise<number> {
+  print((await stopRunning(runnerPaths())) === "stopped" ? "Stopped. Unfinished jobs will continue next time." : "hari-runner is not running.");
+  return 0;
+}
+
+async function startup(choice: string | undefined): Promise<number> {
+  const setting = createStartup(runnerPaths());
+  if (choice === "on" || choice === "off") await setting.set(choice === "on");
+  else if (choice !== undefined) {
+    printError("Say on or off: hari-runner startup on");
+    return 2;
+  }
+  print((await setting.isOn()) ? "hari-runner starts by itself when you sign in." : "hari-runner does not start by itself.");
+  return 0;
+}
+
 async function start(): Promise<number> {
-  const runner = await startRunner();
+  let requestStop = (): void => undefined;
+  const stopRequested = new Promise<void>((resolve) => { requestStop = resolve; });
+  const runner = await startRunner({ control: { stop: () => { requestStop(); }, startup: createStartup(runnerPaths()) } });
   print(`hari-runner is ready at ${runner.url}\nKeep this window open. Press Ctrl+C to stop.`);
   await new Promise<void>((resolve) => {
     process.once("SIGINT", () => { resolve(); });
     process.once("SIGTERM", () => { resolve(); });
+    void stopRequested.then(resolve);
   });
   print("Stopping. Unfinished jobs will continue next time.");
   await runner.stop();
   return 0;
 }
 
-type AskOptions = { provider?: string | undefined; model?: string | undefined; folder?: string | undefined; file?: string[] | undefined };
+type AskOptions = { provider?: string | undefined; model?: string | undefined; effort?: string | undefined; folder?: string | undefined; file?: string[] | undefined };
 
 async function ask(prompt: string | undefined, options: AskOptions): Promise<number> {
   if (prompt === undefined) {
@@ -208,6 +253,7 @@ async function ask(prompt: string | undefined, options: AskOptions): Promise<num
     prompt,
     ...(options.provider === undefined ? {} : { provider: options.provider }),
     ...(options.model === undefined ? {} : { model: options.model }),
+    ...(options.effort === undefined ? {} : { effort: options.effort }),
     ...(options.file === undefined ? {} : { attachments: options.file.map((file) => ({ name: path.basename(file), data: readFileSync(file, "base64") })) }),
   };
   const client = connect();

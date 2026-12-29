@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { CustomProviderConfig, RunnerConfig } from "../config.js";
 import { AntigravityProvider } from "./antigravity.js";
 import { ClaudeProvider } from "./claude/provider.js";
@@ -16,7 +17,16 @@ function removeInheritedKeyGrants(): void {
 }
 
 function createCustomProvider(id: string, config: CustomProviderConfig, home: string): Provider {
-  return config.type === "openai" ? new OpenAiProvider(id, config, home) : new AcpProvider(id, config);
+  switch (config.type) {
+    case "openai": return new OpenAiProvider(id, config, home);
+    case "acp": return new AcpProvider(id, config);
+    case "claude": return new ClaudeProvider({ ...config, auth: "plan" }, { id, label: config.label ?? id, folder: accountFolder(home, id) });
+  }
+}
+
+/** Where an extra Claude account keeps its sign-in. hari-runner never looks inside. */
+export function accountFolder(home: string, id: string): string {
+  return path.join(home, "accounts", id);
 }
 
 /** All providers that are switched on in the config: the built-in ones first, then the ones the user added. */

@@ -11,6 +11,8 @@ import {
   type Job,
   type JobRequest,
   type JobStatus,
+  type ModelList,
+  type ModelOption,
   type ProviderStatus,
   type SavedRequest,
   type Schedule,
@@ -51,6 +53,12 @@ const FINISHED = new Set<JobStatus>(["succeeded", "failed", "missed", "cancelled
 
 type Hold = { reason: "limit" | "login"; until: number };
 
+/** Hears the answer piece by piece, and which job and provider it comes from. */
+/** Asking a tool for its models can take seconds, and they rarely change. */
+const MODELS_KEPT_MS = 10 * 60_000;
+
+export type AnswerListener = (piece: string, from: { jobId: string; provider: string }) => void;
+
 type RunningJob = { provider: string; folder: string | undefined; controller: AbortController; done: Promise<void> };
 
 export type EngineOptions = {
@@ -89,11 +97,13 @@ function readRequest({ attachments, ...request }: GenerateRequest): ReadRequest 
  * - Every job has a "useful until" time. Past that it is marked missed, whatever held it up.
  * - A plan limit or a missing login holds the provider, not just the one job.
  * - Another provider is used only if the request or the config lists it as a fallback.
+ * - An answer that someone has already started reading is never started over.
  * - Text jobs are safe to repeat. An agent job is repeated only while it cannot have changed anything yet.
  */
 export class JobEngine {
   private readonly store: JobStore;
   private readonly providers: ReadonlyMap<string, Provider>;
+  private readonly models = new Map<string, { models: ModelOption[]; until: number }>();
   private readonly config: RunnerConfig;
   private readonly logger: Logger;
   private readonly now: () => number;
@@ -101,6 +111,7 @@ export class JobEngine {
   private readonly holds = new Map<string, Hold>();
   private readonly running = new Map<string, RunningJob>();
   private readonly waiters = new Map<string, Set<() => void>>();
+  private readonly listeners = new Map<string, AnswerListener>();
   private timer: NodeJS.Timeout | undefined;
   private lastPrune = 0;
   private stopping = false;
@@ -174,8 +185,11 @@ export class JobEngine {
     return { job: toJob(this.store.getJob(job.id) ?? job), created: true };
   }
 
-  /** Generate now and wait for the answer. Fails fast on a plan limit instead of waiting hours. */
-  async generate(request: GenerateRequest, signal?: AbortSignal): Promise<GenerateResult & { jobId: string }> {
+  /**
+   * Generate now and wait for the answer. Fails fast on a plan limit instead of waiting hours.
+   * `onText` hears a plain text answer while it is written, if the provider can do that.
+   */
+  async generate(request: GenerateRequest, signal?: AbortSignal, onText?: AnswerListener): Promise<GenerateResult & { jobId: string }> {
     const now = this.now();
     const { id } = this.store.insertJob({
       ...this.newJob(this.accept(readRequest(request)), now),
@@ -183,6 +197,7 @@ export class JobEngine {
       runAt: now,
       usefulUntil: now + DIRECT_REQUEST_QUEUE_MS,
     });
+    if (onText !== undefined) this.listeners.set(id, onText);
     const cancel = (): void => { this.cancelJob(id); };
     signal?.addEventListener("abort", cancel, { once: true });
     try {
@@ -191,6 +206,7 @@ export class JobEngine {
       this.pump();
       await finished;
     } finally {
+      this.listeners.delete(id);
       signal?.removeEventListener("abort", cancel);
     }
     const job = this.store.getJob(id);
@@ -296,6 +312,25 @@ export class JobEngine {
         };
       }),
     );
+  }
+
+  /** The models of one provider, or `undefined` when it is not switched on. */
+  async listModels(id: string): Promise<ModelList | undefined> {
+    const provider = this.providers.get(id);
+    if (provider === undefined) return undefined;
+    const known = this.models.get(id);
+    let models = known !== undefined && known.until > this.now() ? known.models : undefined;
+    if (models === undefined) {
+      try {
+        models = (await provider.listModels?.()) ?? [];
+      } catch (error) {
+        this.logger.warn("could not list the models", { provider: id, reason: toRunnerError(error).message });
+        models = [];
+      }
+      // An empty list is most likely a hiccup or a missing sign-in, so look again next time.
+      if (models.length > 0) this.models.set(id, { models, until: this.now() + MODELS_KEPT_MS });
+    }
+    return { models, model: provider.model ?? null, effort: provider.effort ?? null };
   }
 
   /** Release a provider that was on hold, for example after signing in again. */
@@ -540,8 +575,16 @@ export class JobEngine {
 
   private async execute(job: StoredJob, provider: Provider, controller: AbortController, folder: string | undefined): Promise<void> {
     const isAgent = folder !== undefined;
-    const { system, model, schema, timeoutSeconds = isAgent ? DEFAULT_AGENT_TIMEOUT_SECONDS : DEFAULT_TIMEOUT_SECONDS } = job.request;
+    const { system, model, effort, schema, timeoutSeconds = isAgent ? DEFAULT_AGENT_TIMEOUT_SECONDS : DEFAULT_TIMEOUT_SECONDS } = job.request;
     const steps: string[] = [];
+    // JSON is checked as a whole, and an agent's words between its steps are not the answer.
+    const listener = schema === undefined && !isAgent ? this.listeners.get(job.id) : undefined;
+    let heard = false;
+    const onText = listener && ((piece: string): void => {
+      if (piece === "" || controller.signal.aborted) return;
+      heard = true;
+      listener(piece, { jobId: job.id, provider: provider.id });
+    });
     const timeout = setTimeout(() => {
       controller.abort(new RunnerError("timeout", `No answer after ${timeoutSeconds} seconds.`, { provider: provider.id }));
     }, timeoutSeconds * 1_000);
@@ -556,6 +599,7 @@ export class JobEngine {
           ...(files.length === 0 ? {} : { files }),
           ...(system === undefined ? {} : { system }),
           ...(model === undefined || !isMain ? {} : { model }),
+          ...(effort === undefined || !isMain || !provider.takesEffort ? {} : { effort }),
           ...(schema === undefined ? {} : { schema }),
           ...(isAgent ? { agentFolder: folder } : {}),
         },
@@ -563,6 +607,7 @@ export class JobEngine {
         (step) => {
           if (steps.length < MAX_STEPS) steps.push(step);
         },
+        onText,
       );
       const json = schema === undefined ? undefined : parseStructured(schema, output);
       if (this.isCancelled(job.id)) return;
@@ -573,13 +618,16 @@ export class JobEngine {
           ...(json === undefined ? {} : { json }),
           provider: provider.id,
           ...(output.model === undefined ? {} : { model: output.model }),
-          warnings: output.warnings,
+          warnings:
+            effort === undefined || !isMain || provider.takesEffort
+              ? output.warnings
+              : [...output.warnings, `${provider.label} cannot be told how hard to think, so "effort" was left out.`],
           ...(isAgent ? { steps } : {}),
         },
       });
       this.logger.info("job succeeded", { job: job.id, provider: provider.id });
     } catch (error) {
-      this.handleFailure(job, provider.id, toRunnerError(error, provider.id), steps);
+      this.handleFailure(job, provider.id, toRunnerError(error, provider.id), steps, heard);
     } finally {
       clearTimeout(timeout);
     }
@@ -589,11 +637,15 @@ export class JobEngine {
     return this.store.getJob(id)?.status === "cancelled";
   }
 
-  private handleFailure(job: StoredJob, provider: string, error: RunnerError, steps: readonly string[]): void {
+  private handleFailure(job: StoredJob, provider: string, error: RunnerError, steps: readonly string[], heard: boolean): void {
     if (this.isCancelled(job.id)) return;
     const now = this.now();
     const details = { ...error.toDetails(), provider };
     const again = (at: number, change: { providers?: string[]; attempts?: number } = {}): void => {
+      if (heard) {
+        this.finish(job, { status: "failed", error: details });
+        return;
+      }
       this.store.requeue(job.id, {
         at,
         waitingFor: null,

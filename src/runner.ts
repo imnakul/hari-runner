@@ -6,7 +6,7 @@ import { JobStore } from "./jobs/store.js";
 import { consoleLogger, type Logger } from "./logger.js";
 import { createProviders } from "./providers/index.js";
 import type { Provider } from "./providers/types.js";
-import { createApp } from "./server/app.js";
+import { createApp, type RunnerControl } from "./server/app.js";
 
 export type RunnerOptions = {
   /** Folder for the config, token and jobs. Defaults to `~/.hari-runner`. */
@@ -16,6 +16,8 @@ export type RunnerOptions = {
   /** Replaces the built-in providers. */
   providers?: readonly Provider[];
   logger?: Logger;
+  /** Lets apps with the token stop the runner, and start it at sign-in. Leave out when your app decides that. */
+  control?: RunnerControl;
 };
 
 export type Runner = {
@@ -36,7 +38,7 @@ export async function startRunner(options: RunnerOptions = {}): Promise<Runner> 
   const logger = options.logger ?? consoleLogger;
   const store = new JobStore(paths.database);
   const engine = new JobEngine({ store, config, logger, providers: options.providers ?? createProviders(config, paths.home) });
-  const app = createApp({ engine, token, logger, allowedOrigins: config.allowedOrigins });
+  const app = createApp({ engine, token, logger, allowedOrigins: config.allowedOrigins, control: options.control });
 
   const port = options.port ?? config.port;
   let server: ReturnType<typeof serve> | undefined;
